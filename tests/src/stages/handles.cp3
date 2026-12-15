@@ -12,7 +12,7 @@ import {
   connectionError,
 } from "../../../src/client.cp3";
 import { clientConninfo } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectTrue, expectFalse, expectNumber, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("defensive handle behavior");

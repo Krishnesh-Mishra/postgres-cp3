@@ -6,9 +6,7 @@
 //   ...
 //   await poolEnd(pool);
 //
-// Known limitation of this build of cp3: only ONE pool per process is
-// supported (the pool id is always 1). The compiler cannot store the
-// per-pool state this module needs in general form yet.
+// Pool state is shared within the process. The pool id is always 1.
 //
 // Behavior:
 //   * up to `max` live connections (0 -> 10);
@@ -38,14 +36,14 @@ let poolTotal = 0;
 let poolActive = 0;
 let poolEnded = false;
 
-const idle = new Queue<number>();
+const idle = new Queue<i64>();
 
 // Create (or reconfigure) the singleton pool. `max` is the maximum live
 // connections (0 -> 10); `connectionTimeoutMillis` fails waiting
 // acquisitions after that many ms (0 -> wait forever). Returns the pool
 // id (always 1).
-export function poolCreate(conninfoString: string, max: number,
-                           connectionTimeoutMillis: number): number {
+export function poolCreate(conninfoString: string, max: i32,
+                           connectionTimeoutMillis: i32): i32 {
   poolConninfo = conninfoString;
   poolMax = max !== 0 ? max : 10;
   poolTimeout = connectionTimeoutMillis;
@@ -53,25 +51,25 @@ export function poolCreate(conninfoString: string, max: number,
   return 1;
 }
 
-export function poolSize(poolId: number): number {
+export function poolSize(poolId: i32): i32 {
   return poolTotal;
 }
 
-export function poolPending(poolId: number): number {
+export function poolPending(poolId: i32): i32 {
   return poolActive;
 }
 
-function dequeueIdle(): number {
+function dequeueIdle(): i64 {
   const cached = idle.dequeue();
   if (cached === undefined) {
     return -1;
   }
-  return cached!;
+  return cached;
 }
 
 // Acquire a connection from the pool. Resolves with a handle, or 0 when
 // the pool ended or the acquisition timed out. Pair with poolRelease().
-export async function poolAcquire(poolId: number): Promise<number> {
+export async function poolAcquire(poolId: i32): Promise<i64> {
   if (poolEnded) {
     return 0;
   }
@@ -124,7 +122,7 @@ export async function poolAcquire(poolId: number): Promise<number> {
       poolActive = poolActive + 1;
       return handle;
     }
-    if (poolTimeout > 0 && watch.elapsed() >= poolTimeout) {
+    if (poolTimeout > 0 && watch.elapsed() >= parseTo<f64>(poolTimeout)) {
       return 0;
     }
   }
@@ -135,7 +133,7 @@ export async function poolAcquire(poolId: number): Promise<number> {
 }
 
 // Release a connection previously acquired with poolAcquire().
-export async function poolRelease(poolId: number, handle: number): Promise<undefined> {
+export async function poolRelease(poolId: i32, handle: i64): Promise<undefined> {
   poolActive = poolActive - 1;
 
   if (poolEnded) {
@@ -150,42 +148,42 @@ export async function poolRelease(poolId: number, handle: number): Promise<undef
 
 // Run a simple-protocol query on the next available pooled connection.
 // Returns a result handle, or 0 on failure.
-export async function poolQuery(poolId: number, sql: string): Promise<number> {
+export async function poolQuery(poolId: i32, sql: string): Promise<i64> {
   return await poolRunQuery(poolId, sql, "", 0);
 }
 
 // Run an extended-protocol query (packed params) on a pooled connection.
-export async function poolQueryParams(poolId: number, sql: string,
-                                      packed: string): Promise<number> {
+export async function poolQueryParams(poolId: i32, sql: string,
+                                      packed: string): Promise<i64> {
   return await poolRunQuery(poolId, sql, packed, 0);
 }
 
 // Run an extended-protocol query with a binary result format.
-export async function poolQueryParamsBinary(poolId: number, sql: string,
-                                            packed: string): Promise<number> {
+export async function poolQueryParamsBinary(poolId: i32, sql: string,
+                                            packed: string): Promise<i64> {
   return await poolRunQuery(poolId, sql, packed, 1);
 }
 
 // Run a simple-protocol DDL/DML statement; returns the affected row count,
 // or -1 on failure.
-export async function poolExecute(poolId: number, sql: string): Promise<number> {
+export async function poolExecute(poolId: i32, sql: string): Promise<i32> {
   return await poolRunExecute(poolId, sql, "");
 }
 
 // Run an extended-protocol DDL/DML statement; returns the affected row
 // count, or -1 on failure.
-export async function poolExecuteParams(poolId: number, sql: string,
-                                        packed: string): Promise<number> {
+export async function poolExecuteParams(poolId: i32, sql: string,
+                                        packed: string): Promise<i32> {
   return await poolRunExecute(poolId, sql, packed);
 }
 
-async function poolRunQuery(poolId: number, sql: string, packed: string,
-                            binary: number): Promise<number> {
+async function poolRunQuery(poolId: i32, sql: string, packed: string,
+                            binary: i32): Promise<i64> {
   const handle = await poolAcquire(poolId);
   if (handle === 0) {
     return 0;
   }
-  let res = 0;
+  let res: i64 = 0;
   let failed = false;
   let errorMessage = "unknown error";
   try {
@@ -207,8 +205,8 @@ async function poolRunQuery(poolId: number, sql: string, packed: string,
   return res;
 }
 
-async function poolRunExecute(poolId: number, sql: string,
-                              packed: string): Promise<number> {
+async function poolRunExecute(poolId: i32, sql: string,
+                              packed: string): Promise<i32> {
   const handle = await poolAcquire(poolId);
   if (handle === 0) {
     return -1;
@@ -234,7 +232,7 @@ async function poolRunExecute(poolId: number, sql: string,
 }
 
 // Close all idle connections and resolve once in-flight work drains.
-export async function poolEnd(poolId: number): Promise<undefined> {
+export async function poolEnd(poolId: i32): Promise<undefined> {
   poolEnded = true;
 
   // Close everything idle.

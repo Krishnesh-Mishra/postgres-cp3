@@ -2,7 +2,9 @@
 
 # cp3 build / runtime artifacts
 .cp3/build
+.cp3/cache
 .cp3/out
+tests/.cp3/cache
 tests/.cp3/build
 tests/.cp3/out
 tests/.cp3/lock.json

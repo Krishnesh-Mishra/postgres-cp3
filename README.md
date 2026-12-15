@@ -6,22 +6,19 @@ libpq 17.6 headers; runtime DLLs vendored from PostgreSQL 17.x).
 - All I/O is driven by cp3's async runtime — nothing blocks the event loop.
 - libpq is wrapped behind integer handles so the API is usable across cp3
   module boundaries on Windows x64.
-- Parameters are packed as length-prefixed wire strings; results are read
+- Parameters are packed as space-separated wire strings; results are read
   through free functions.
 - Server-side prepared statements, binary result formats, query cancellation
   (`pg_cancel_backend` / `PQcancel`), and a connection pool.
 
-> **Status of this build:** the package builds, links and packs end to end
-> (`cp3 build` → `postgres.cp3pak`). Because the authoring environment could
-> not run a PostgreSQL server (see "Known limitations"), the server-dependent
-> test stages are validated only up to the connection probe — the suite fails
-> fast with `could not connect` when no server is listening. Claims about
-> throughput or latency need a live PostgreSQL; the benchmark suite
-> (`benchmark/`) is provided for that.
+Version 0.3.0 targets **CP3 0.4.0 on Windows x64**. Download
+[`postgres.cp3pak`](https://github.com/Krishnesh-Mishra/postgres-cp3/releases/download/v0.3.0/postgres.cp3pak)
+and run `cp3 install postgres.cp3pak` from your application directory.
 
 ## Quick start
 
 ```cp3
+import console from "std/console";
 import { env } from "std/env";
 import {
   connect, queryParams, close, valueByName, clear, textParam,
@@ -40,6 +37,7 @@ if (conn > 0) {
 A complete example (mirrors `benchmark/cp3/bench.cp3`):
 
 ```cp3
+import console from "std/console";
 import {
   connect, close, queryParams, clear, valueByName,
   textParam, poolCreate, poolQuery, poolEnd,
@@ -99,13 +97,13 @@ other containers; `postgres:17` from Docker Hub):
 
 ```bash
 docker run -d --name postgres-test-server \
-  -p 55432:5432 \
+  -p 127.0.0.1:55432:5432 \
   -e POSTGRES_HOST_AUTH_METHOD=trust \
   -e POSTGRES_DB=cp3_test \
   postgres:17
 
 pwsh -File tests/run.ps1 -NoStart -Port 55432 -User postgres
-# or directly: pwsh -File benchmark/run.py  (uses 127.0.0.1:55432 cp3_test)
+# or directly: python benchmark/run.py  (uses 127.0.0.1:55432 cp3_test)
 docker stop postgres-test-server && docker rm postgres-test-server
 ```
 
@@ -120,25 +118,27 @@ hanging (the default `connect_timeout` is 2 s in the test config).
 
 ## Public API
 
-All calls use **integer handles and primitive types only** (cp3 v0.2.0 cannot
-codegen classes or arrays across module boundaries). Everything that touches
-the server is async; pure inspection of a result handle is synchronous.
+Connection and result handles use `i64`. Pool IDs, ports, timeouts in
+milliseconds, row and column indexes, counts and status codes use `i32`.
+Use `intParam` for `i64`, `realParam` for `f64` and `boolParam` for `bool`.
+For an existing `i32` variable, call `intParam(parseTo<i64>(value))`.
+Server calls are asynchronous. Result accessors are synchronous.
 
 ### Connections
 
 | Function | Description |
 |---|---|
-| `connect(conninfo: string): Promise<number>` | Open a connection; handle > 0, or 0 on failure |
-| `connectTo(host, port, database, user, password): Promise<number>` | Same, from fields |
+| `connect(conninfo: string): Promise<i64>` | Open a connection; handle > 0, or 0 on failure |
+| `connectTo(host, port, database, user, password): Promise<i64>` | Same, from fields |
 | `conninfo(host, port, database, user, password): string` | Quoted libpq conninfo |
 | `conninfoString(host, port, database, user, password): string` | Alias for `conninfo` |
 | `quoteConninfoField(value: string): string` | libpq-quoted conninfo field |
-| `close(conn: number): undefined` | Close a connection (0 / unknown is a no-op) |
-| `status(conn: number): number` | `ConnStatusType`; -1 for unknown handle |
-| `isOpen(conn: number): boolean` | Live and connected |
-| `connectionError(conn: number): string` | Last libpq error for the connection |
+| `close(conn: i64): undefined` | Close a connection (0 / unknown is a no-op) |
+| `status(conn: i64): i32` | `ConnStatusType`; -1 for unknown handle |
+| `isOpen(conn: i64): bool` | Live and connected |
+| `connectionError(conn: i64): string` | Last libpq error for the connection |
 | `lastError(): string` | Last `connect()` failure on this thread |
-| `serverVersion(conn: number): number` | Version like 170006; -1 for unknown |
+| `serverVersion(conn: i64): i32` | Version like 170006; -1 for unknown |
 | `escapeLiteral(conn, value): string` | `PQescapeLiteral` |
 | `escapeIdentifier(conn, value): string` | `PQescapeIdentifier` |
 
@@ -146,26 +146,26 @@ the server is async; pure inspection of a result handle is synchronous.
 
 | Function | Description |
 |---|---|
-| `query(conn, sql): Promise<number>` | Simple protocol; result handle or 0 |
-| `queryTimeout(conn, sql, ms): Promise<number>` | Same, with a client-side `statement_timeout` (PQcancel watchdog) |
-| `queryParams(conn, sql, packed): Promise<number>` | Extended protocol; `packed` from param factories |
-| `queryParamsBinary(conn, sql, packed): Promise<number>` | Extended protocol, binary result format |
-| `queryParamsTimeout(conn, sql, packed, ms): Promise<number>` | queryParams with a client-side `statement_timeout` |
-| `prepare(conn, name, sql, nparams): Promise<boolean>` | Create a named server-side prepared statement |
-| `executePrepared(conn, name, packed): Promise<number>` | Execute it |
-| `executePreparedBinary(conn, name, packed): Promise<number>` | Execute with binary format |
-| `execute(conn, sql): Promise<number>` | DDL/DML; affected rows or -1 on failure |
-| `executeParams(conn, sql, packed): Promise<number>` | Same with parameters |
+| `query(conn, sql): Promise<i64>` | Simple protocol; result handle or 0 |
+| `queryTimeout(conn, sql, ms): Promise<i64>` | Same, with a client-side `statement_timeout` (PQcancel watchdog) |
+| `queryParams(conn, sql, packed): Promise<i64>` | Extended protocol; `packed` from param factories |
+| `queryParamsBinary(conn, sql, packed): Promise<i64>` | Extended protocol, binary result format |
+| `queryParamsTimeout(conn, sql, packed, ms): Promise<i64>` | queryParams with a client-side `statement_timeout` |
+| `prepare(conn, name, sql, nparams): Promise<bool>` | Create a named server-side prepared statement |
+| `executePrepared(conn, name, packed): Promise<i64>` | Execute it |
+| `executePreparedBinary(conn, name, packed): Promise<i64>` | Execute with binary format |
+| `execute(conn, sql): Promise<i32>` | DDL/DML; affected rows or -1 on failure |
+| `executeParams(conn, sql, packed): Promise<i32>` | Same with parameters |
 | `transaction(conn, fn): Promise<undefined>` | `BEGIN` / `COMMIT` (or `ROLLBACK` on throw) around `fn(conn)` |
 
 Parameters are `string`s produced by the factories in `params.cp3` and joined
 with single spaces:
 
 ```cp3
-import { textParam, intParam, boolParam, nilParam, pack2, pack3 } from "postgres";
+import { textParam, intParam, boolParam, nilParam, pack2 } from "postgres";
 
 textParam("a string");           // any value, UTF-8, may contain spaces/NULs
-intParam(42);                     // String(number); > 2^53 loses precision
+intParam(42);                     // signed 64-bit integer
 boolParam(true);                  // "true" / "false"
 nilParam();                       // SQL NULL
 pack2(textParam("a"), intParam(7)); // "$1 $2" wire segments
@@ -175,21 +175,21 @@ pack2(textParam("a"), intParam(7)); // "$1 $2" wire segments
 
 | Function | Description |
 |---|---|
-| `resultStatus(res): number` | `ExecStatusType`; -1 for unknown |
+| `resultStatus(res): i32` | `ExecStatusType`; -1 for unknown |
 | `resultError(res): string` | Error text (`""` on success) |
-| `resultOk(res): boolean` | Live and error-free |
-| `resultDiag(res, field: number): string` | `PQresultErrorField` by single-char code (67=`'C'` sqlstate, 83=`'S'` severity, 77=`'M'` message, 80=`'P'` position) |
+| `resultOk(res): bool` | Live and error-free |
+| `resultDiag(res, field: i32): string` | `PQresultErrorField` by single-char code (67=`'C'` sqlstate, 83=`'S'` severity, 77=`'M'` message, 80=`'P'` position) |
 | `resultSqlstate(res): string` | SQLSTATE or `""` |
 | `resultSeverity(res): string` | Severity or `""` |
 | `command(res): string` | Command tag, e.g. `"INSERT 0 1"` |
-| `affected(res): number` | Rows changed by INSERT/UPDATE/DELETE; -1 unknown |
-| `rowCount(res): number` | Rows returned; -1 unknown |
-| `fieldCount(res): number` | Columns; -1 unknown |
-| `columnName(res, col): string` / `columnIndex(res, name): number` / `fieldOid(res, col): number` | Column metadata |
+| `affected(res): i32` | Rows changed by INSERT/UPDATE/DELETE; -1 unknown |
+| `rowCount(res): i32` | Rows returned; -1 unknown |
+| `fieldCount(res): i32` | Columns; -1 unknown |
+| `columnName(res, col): string` / `columnIndex(res, name): i32` / `fieldOid(res, col): i32` | Column metadata |
 | `value(res, row, col): string` / `valueByName(res, row, name): string` | Cell text (`""` for NULL) |
 | `valueBinary(res, row, col): string` / `valueBinaryByName(res, row, name): string` | OID-decoded binary cell |
-| `isNull(res, row, col): boolean` / `isNullByName(res, row, name): boolean` | NULL test |
-| `clear(res: number): undefined` | Release a result handle |
+| `isNull(res, row, col): bool` / `isNullByName(res, row, name): bool` | NULL test |
+| `clear(res: i64): undefined` | Release a result handle |
 
 Constants: `CONNECTION_OK`, `CONNECTION_BAD`, `RESULT_EMPTY_QUERY`,
 `RESULT_COMMAND_OK`, `RESULT_TUPLES_OK`, `RESULT_FATAL_ERROR`,
@@ -197,16 +197,16 @@ Constants: `CONNECTION_OK`, `CONNECTION_BAD`, `RESULT_EMPTY_QUERY`,
 
 ### Connection pool
 
-A single pool per process (compiler limitation, see below). `poolCreate`
+A single pool per process. `poolCreate`
 always returns `1`.
 
 | Function | Description |
 |---|---|
-| `poolCreate(conninfo, max, connectionTimeoutMillis): number` | `max` live connections (0 → 10); `connectionTimeoutMillis` for waiting acquisitions (0 → wait forever) |
+| `poolCreate(conninfo, max, connectionTimeoutMillis): i32` | `max` live connections (0 → 10); `connectionTimeoutMillis` for waiting acquisitions (0 → wait forever) |
 | `poolSize(poolId)` / `poolPending(poolId)` | Live / checked-out connection counts |
-| `poolQuery(poolId, sql): Promise<number>` | Simple query on the next available client |
-| `poolQueryParams(poolId, sql, packed): Promise<number>` | Extended protocol |
-| `poolQueryParamsBinary(poolId, sql, packed): Promise<number>` | Binary format |
+| `poolQuery(poolId, sql): Promise<i64>` | Simple query on the next available client |
+| `poolQueryParams(poolId, sql, packed): Promise<i64>` | Extended protocol |
+| `poolQueryParamsBinary(poolId, sql, packed): Promise<i64>` | Binary format |
 | `poolExecute(poolId, sql)` / `poolExecuteParams(poolId, sql, packed)` | DDL/DML; affected rows |
 | `poolAcquire(poolId)` / `poolRelease(poolId, handle)` | Explicit checkout/checkin for custom use |
 | `poolEnd(poolId): Promise<undefined>` | Close idle connections, wait for in-flight work |
@@ -236,9 +236,7 @@ python benchmark/run.py --start-pg --pg-bin "<pg 17 bin>"   # throwaway cluster
   release them. Unknown handles return documented sentinels (`-1`, `""`,
   `false`) instead of crashing. Results and connections are independent.
 - **Async.** Everything that waits on the server is `async`; the polling
-  wait is timer-driven (5 ms) on top of libpq's non-blocking API. cp3 v0.2.0's
-  libuv/IOCP reactor does not wake for TCP-connect-pending sockets on this
-  build, so waiting on `PQconnectPoll` cannot rely on the reactor alone.
+  wait is timer-driven (5 ms) on top of libpq's non-blocking API.
 - **Statement timeouts.** `queryTimeout`/`queryParamsTimeout` cancel the
   statement from a dedicated connection (PQcancel) when it overruns; the
   cancelled statement reports its own error result with SQLSTATE 57014.
@@ -249,28 +247,13 @@ python benchmark/run.py --start-pg --pg-bin "<pg 17 bin>"   # throwaway cluster
 - **Thread safety.** Handle lookup is mutex-protected; one `PGconn` at a time
   remains libpq's rule.
 
-## Known limitations (cp3 v0.2.0, this build)
+## Known limitations
 
-1. **No cross-module class codegen.** A class imported from another module is
-   opaque: it cannot be constructed, have methods called, or have fields read.
-   The whole public API is therefore free functions over integer handles —
-   the same design the original v0.1.0 used.
-2. **No arrays anywhere.** `T[]`/`Array<T>` emit a `#include
-   "cp3/typed_array.hpp"` that does not exist in this install, so arrays and
-   `for...of` are unusable; row data is read through `value()`/`isNull()`
-   accessors instead of materialized row objects.
-3. **Package consumers can't import from the `.cp3pak` yet.** The working
-   consumption path is to vendor the package source + native tree (like
-   `tests/` and `benchmark/cp3/` do), or install the pack with `cp3 install`
-   once that path is fixed upstream.
-4. **Single pool per process** (`poolCreate` always returns 1).
-5. **Pipeline mode** is wired in the shim (`cp3pg_enter_pipeline`,
-   `cp3pg_pipeline_sync`, …) but not exposed: it cannot return an array of
-   results across the module boundary, and per-statement callback delivery
-   does not codegen either.
-6. **Errors are not exceptions.** `instanceof Error` in `catch` emits an
-   unresolved runtime symbol; the idiom is `err.message`.
-7. The server DLLs are x64 Windows builds; POSIX is not supported yet.
+- The bundled native libraries target Windows x64.
+- Pool state is shared across the process. Pipeline mode is internal to the shim.
+- If CP3 0.4.0 emits a duplicated `#include` for `postgres_shim.h` on a
+  repeat build, run `cp3 clean` in the application directory before rebuilding.
+  The test runner does this automatically.
 
 PostgreSQL's license applies to the vendored runtime DLLs:
 

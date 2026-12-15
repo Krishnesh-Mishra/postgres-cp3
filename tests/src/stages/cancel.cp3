@@ -18,7 +18,7 @@ import {
   resultSqlstate,
 } from "../../../src/result.cp3";
 import { clientConninfo } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectTrue, expectFalse, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("cancellation");
@@ -29,7 +29,12 @@ export async function run(): Promise<undefined> {
   const pidRes = await query(conn, "select pg_backend_pid() as pid");
   const pid = valueByName(pidRes, 0, "pid");
   clear(pidRes);
-  expectTrue("pid is a positive number", parseInt(pid) > 0);
+  try {
+    expectTrue("pid is a positive number", parseTo<i32>(pid) > 0);
+  } catch (err) {
+    close(conn);
+    throw err;
+  }
 
   // Start a long-running query on this connection, then cancel it from a
   // second connection. The cancelled query reports an error result; the

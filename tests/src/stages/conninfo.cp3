@@ -1,7 +1,7 @@
 // 01-conninfo.cp3 - conninfo string construction with proper quoting.
 
 import { conninfo, quoteConninfoField } from "../../../src/conninfo.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectString, expectContains } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("conninfo construction");

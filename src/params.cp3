@@ -1,16 +1,14 @@
 // params.cp3 - parameter packing for extended-protocol queries.
 //
-// cp3 v0.2.0 cannot emit arrays and cannot pass class instances across
-// module boundaries, so parameters are packed into a single string by
-// these free functions. The packed form is consumed by the native shim
+// The native shim consumes parameters packed into a single string
 // (see native/src/shim_internal.hpp): one "v:<base64>" or "n" segment per
 // parameter, segments separated by single spaces.
 //
 // Typical use:
-//   const packed = pack(textParam("hello"), intParam(41));
+//   const packed = pack2(textParam("hello"), intParam(41));
 //   const res = await queryParams(conn, "select $1, $2", packed);
 
-import { Buffer } from "std/buffer";
+import { Buffer } from "std/data";
 
 // "v:<base64-of-value-bytes>" for a text parameter. The server receives
 // the string's UTF-8 bytes.
@@ -18,20 +16,18 @@ export function textParam(value: string): string {
   return "v:" + Buffer.from(value).toString("base64");
 }
 
-// "v:<base64-of-String(number)-bytes>" for an integer parameter. Numbers
-// above 2^53 lose precision in cp3's f64 representation - pass them as
-// textParam("...") instead.
-export function intParam(value: number): string {
+// Encode the signed integer directly to preserve all 64 bits.
+export function intParam(value: i64): string {
   return textParam(String(value));
 }
 
-// "v:<base64-of-String(number)-bytes>" for a floating-point parameter.
-export function realParam(value: number): string {
+// "v:<base64-of-String(value)-bytes>" for a floating-point parameter.
+export function realParam(value: f64): string {
   return textParam(String(value));
 }
 
 // "v:dHJ1ZQ=="' / "v:ZmFsc2U=" for a boolean parameter.
-export function boolParam(value: boolean): string {
+export function boolParam(value: bool): string {
   return textParam(value ? "true" : "false");
 }
 

@@ -1,7 +1,7 @@
 # Build the pointer-free libpq shim static library.
 #
 # The package ships a prebuilt native/lib/libpostgres_shim.a, so this script is
-# only needed after editing native/src/postgres_shim.cpp or the public header.
+# only needed after editing native/src/*.cpp or the public header.
 #
 # Requirements:
 #   * a MinGW-w64 g++/ar toolchain (WinLibs, MSYS2, or similar)
@@ -175,7 +175,7 @@ if ($Regenerate) {
     $packageIndex = $packageIndex -replace '// Source: .*postgres_shim\.h', '// Source: native/include/postgres_shim.h'
     [System.IO.File]::WriteAllText($packageIndexPath, $packageIndex, $utf8)
     $packageJson.contentHash = (Get-FileHash $packageIndexPath -Algorithm SHA256).Hash.ToLower()
-    [System.IO.File]::WriteAllText($packageJsonPath, ($packageJson | ConvertTo-Json -Depth 100), $utf8)
+    [System.IO.File]::WriteAllText($packageJsonPath, ($packageJson | ConvertTo-Json -Depth 100).Replace("`r`n", "`n"), $utf8)
 
     $testNative = Join-Path $root "tests\.cp3\native\postgres"
     New-Item -ItemType Directory -Force $testNative | Out-Null
@@ -193,7 +193,7 @@ if ($Regenerate) {
     $testJson.sharedLibraries = @("../native/lib/libpq.a")
     $testJson.runtimeDlls = @($runtimeDlls | ForEach-Object { "../$_" })
     $testJson.contentHash = (Get-FileHash $testIndexPath -Algorithm SHA256).Hash.ToLower()
-    [System.IO.File]::WriteAllText((Join-Path $testNative "native.json"), ($testJson | ConvertTo-Json -Depth 100), $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $testNative "native.json"), ($testJson | ConvertTo-Json -Depth 100).Replace("`r`n", "`n"), $utf8)
 
     Write-Host "binding regenerated; test binding updated"
 }

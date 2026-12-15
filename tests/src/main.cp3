@@ -94,7 +94,10 @@ async function main(): Promise<undefined> {
   await runStage("cancellation", cancelStage);
 
   printSummary();
-  process.exit(failureCount() === 0 ? 0 : 1);
+  if (failureCount() > 0) {
+    process.exit(1);
+  }
+  process.exit(0);
   return undefined;
 }
 

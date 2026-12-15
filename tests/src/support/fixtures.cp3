@@ -5,7 +5,7 @@ import { clear, value, valueByName } from "../../../src/result.cp3";
 
 export const ITEMS_TABLE = "cp3_test_items";
 
-export async function createItemsTable(conn: number): Promise<undefined> {
+export async function createItemsTable(conn: i64): Promise<undefined> {
   await query(conn, "drop table if exists " + ITEMS_TABLE);
   await query(conn,
     "create table " + ITEMS_TABLE + " (" +
@@ -16,7 +16,7 @@ export async function createItemsTable(conn: number): Promise<undefined> {
   return undefined;
 }
 
-export async function insertItems(conn: number): Promise<undefined> {
+export async function insertItems(conn: i64): Promise<undefined> {
   await query(conn,
     "insert into " + ITEMS_TABLE + " (name, qty) values " +
       "('alpha', 1), ('beta', 2), ('gamma', 3)"
@@ -25,11 +25,11 @@ export async function insertItems(conn: number): Promise<undefined> {
 }
 
 // The value at (row, name), "" when it is NULL or the column is unknown.
-export function val(res: number, row: number, name: string): string {
+export function val(res: i64, row: i32, name: string): string {
   return valueByName(res, row, name);
 }
 
-export async function countRows(conn: number, table: string): Promise<string> {
+export async function countRows(conn: i64, table: string): Promise<string> {
   const res = await query(conn, "select count(*)::int as n from " + table);
   const n = value(res, 0, 0);
   clear(res);

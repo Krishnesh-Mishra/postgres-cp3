@@ -1,9 +1,6 @@
 // client.cp3 - connection and query free functions.
 //
-// Cross-module class instances are opaque in this compiler, so the public
-// API is built from free functions over integer handles (the same shape
-// the original beta-one package used). Everything that touches the server
-// is async; pure lookups are synchronous.
+// Server operations are async. Local lookups are synchronous.
 //
 // Ownership:
 //   * connect()/connectTo() return a connection handle (> 0), or 0 on
@@ -37,9 +34,9 @@ const POLL_FAILED = -1;
 
 // Server-side prepared statements created through this module, keyed by
 // "conn:name" -> parameter count (prepared statements are per-connection).
-const preparedStatements = new Map<string, number>();
+const preparedStatements = new Map<string, i32>();
 
-function preparedKey(conn: number, name: string): string {
+function preparedKey(conn: i64, name: string): string {
   return conn.toString() + ":" + name;
 }
 
@@ -51,19 +48,19 @@ function preparedKey(conn: number, name: string): string {
 // "host=127.0.0.1 port=5432 dbname=app user=app password=secret").
 // Returns a positive handle, or 0 on failure (see lastError()).
 // A wall-clock deadline of 5 seconds bounds the wait.
-export async function connect(conninfoString: string): Promise<number> {
-  const handle = pg.cp3pg_connect_start(conninfoString);
+export async function connect(conninfoString: string): Promise<i64> {
+  const handle = pg.connect_start(conninfoString);
   if (handle === 0) {
     return 0;
   }
-  const state = await pollUntil(() => pg.cp3pg_connect_progress(handle),
+  const state = await pollUntil(() => pg.connect_progress(handle),
                                 5000);
   if (state !== 0) {
-    pg.cp3pg_close(handle);
+    pg.close(handle);
     return 0;
   }
-  if (pg.cp3pg_status(handle) !== CONNECTION_OK) {
-    pg.cp3pg_close(handle);
+  if (pg.status(handle) !== CONNECTION_OK) {
+    pg.close(handle);
     return 0;
   }
   return handle;
@@ -72,76 +69,75 @@ export async function connect(conninfoString: string): Promise<number> {
 // Open a connection from the common fields. Values are quoted into a
 // conninfo string (spaces, quotes, backslashes survive). Returns a
 // positive handle, or 0 on failure.
-export async function connectTo(host: string, port: number, database: string,
-                                user: string, password: string): Promise<number> {
+export async function connectTo(host: string, port: i32, database: string,
+                                user: string, password: string): Promise<i64> {
   return await connect(conninfo(host, port, database, user, password));
 }
 
 // Close a connection and free its PGconn. Closing 0 or an unknown handle is
 // a no-op.
-export function close(conn: number): undefined {
-  pg.cp3pg_close(conn);
+export function close(conn: i64): undefined {
+  pg.close(conn);
   return undefined;
 }
 
 // libpq ConnStatusType of a live handle, or -1 for an unknown handle.
-export function status(conn: number): number {
-  return pg.cp3pg_status(conn);
+export function status(conn: i64): i32 {
+  return pg.status(conn);
 }
 
 // True when the handle is live and libpq reports CONNECTION_OK.
-export function isOpen(conn: number): boolean {
+export function isOpen(conn: i64): bool {
   return conn !== 0 && status(conn) === CONNECTION_OK;
 }
 
 // Last libpq error recorded on the connection ("" when there is none).
-export function connectionError(conn: number): string {
-  return pg.cp3pg_error(conn);
+export function connectionError(conn: i64): string {
+  return pg.error(conn);
 }
 
 // Error from the most recent failed connect on this thread.
 export function lastError(): string {
-  return pg.cp3pg_last_error();
+  return pg.last_error();
 }
 
 // libpq's server version number, e.g. 170006 for PostgreSQL 17.6. Returns -1
 // for an unknown handle.
-export function serverVersion(conn: number): number {
-  return pg.cp3pg_server_version(conn);
+export function serverVersion(conn: i64): i32 {
+  return pg.server_version(conn);
 }
 
 // Build a conninfo string from the common fields (same as conninfo.cp3's
 // conninfo()).
-export function conninfoString(host: string, port: number, database: string,
+export function conninfoString(host: string, port: i32, database: string,
                                user: string, password: string): string {
   return conninfo(host, port, database, user, password);
 }
 
 // Quote a string as a SQL literal (requires a live connection).
-export function escapeLiteral(conn: number, value: string): string {
+export function escapeLiteral(conn: i64, value: string): string {
   if (conn === 0) {
     return "";
   }
-  return pg.cp3pg_escape_literal(conn, value);
+  return pg.escape_literal(conn, value);
 }
 
 // Quote an identifier (requires a live connection).
-export function escapeIdentifier(conn: number, value: string): string {
+export function escapeIdentifier(conn: i64, value: string): string {
   if (conn === 0) {
     return "";
   }
-  return pg.cp3pg_escape_identifier(conn, value);
+  return pg.escape_identifier(conn, value);
 }
 
 // ---------------------------------------------------------------------------
 // Waiting / draining
 // ---------------------------------------------------------------------------
-
 // Poll a readiness check on a timer instead of the libuv/IOCP reactor.
 // The reactor does not wake for TCP-connect-pending and refused sockets on
 // this build, so every wait would otherwise hang forever. The wall-clock
 // deadline is the guarantee of termination.
-async function pollUntil(check: () => number, deadlineMs: number): Promise<number> {
+async function pollUntil(check: () => i32, deadlineMs: i32): Promise<i32> {
   let watch = time.stopwatch();
   watch.start();
   while (true) {
@@ -149,7 +145,7 @@ async function pollUntil(check: () => number, deadlineMs: number): Promise<numbe
     if (state === 0 || state === POLL_FAILED) {
       return state;
     }
-    if (watch.elapsed() >= deadlineMs) {
+    if (watch.elapsed() >= parseTo<f64>(deadlineMs)) {
       return POLL_FAILED;
     }
     await sleep(5);
@@ -168,51 +164,51 @@ async function pollUntil(check: () => number, deadlineMs: number): Promise<numbe
 // error result with SQLSTATE 57014 ("canceling statement due to user
 // request"), which drains out normally. Best-effort: if the cancel itself
 // fails, the statement runs to completion and the watchdog gives up.
-async function drainLast(conn: number, statementTimeout: number): Promise<number> {
+async function drainLast(conn: i64, statementTimeout: i32): Promise<i64> {
   if (statementTimeout <= 0) {
     // The reactor wakes reliably for established (live) sockets — unlike
     // refused/connect-pending ones — so queries on a good connection do
     // not pay the 5 ms poll latency.
     await io.pollUntilDone(
-      () => pg.cp3pg_socket(conn),
-      () => pg.cp3pg_query_progress(conn),
+      () => pg.socket(conn),
+      () => pg.query_progress(conn),
     );
   } else {
     let watch = time.stopwatch();
     watch.start();
     while (true) {
-      const s = pg.cp3pg_query_progress(conn);
+      const s = pg.query_progress(conn);
       if (s === 0 || s === -1) {
         break;
       }
-      if (watch.elapsed() >= statementTimeout) {
-        const cancel = pg.cp3pg_cancel_start(conn);
+      if (watch.elapsed() >= parseTo<f64>(statementTimeout)) {
+        const cancel = pg.cancel_start(conn);
         if (cancel > 0) {
-          await pollUntil(() => pg.cp3pg_cancel_progress(cancel), 5000);
-          pg.cp3pg_cancel_finish(cancel);
+          await pollUntil(() => pg.cancel_progress(cancel), 5000);
+          pg.cancel_finish(cancel);
         }
         // Keep draining; the cancelled statement reports its own error
         // result with SQLSTATE 57014.
-        await pollUntil(() => pg.cp3pg_query_progress(conn), 10000);
+        await pollUntil(() => pg.query_progress(conn), 10000);
         break;
       }
       await sleep(5);
     }
   }
-  let last = 0;
+  let last: i64 = 0;
   while (true) {
-    const h = pg.cp3pg_get_result(conn);
+    const h = pg.get_result(conn);
     if (h === 0) {
       return last;
     }
-    const s = pg.cp3pg_result_status(h);
+    const s = pg.result_status(h);
     if (s === RESULT_PIPELINE_SYNC) {
       // Pipeline Sync marker: irrelevant outside pipelines.
-      pg.cp3pg_clear(h);
+      pg.clear(h);
       continue;
     }
     if (last !== 0) {
-      pg.cp3pg_clear(last);
+      pg.clear(last);
     }
     last = h;
   }
@@ -223,24 +219,24 @@ async function drainLast(conn: number, statementTimeout: number): Promise<number
 
 // Like drainLast but validates the result of a prepared-statement prepare.
 // Throws (as a rejected promise) when the server rejects the prepare.
-async function drainPrepare(conn: number): Promise<undefined> {
+async function drainPrepare(conn: i64): Promise<undefined> {
   await io.pollUntilDone(
-    () => pg.cp3pg_socket(conn),
-    () => pg.cp3pg_query_progress(conn),
+    () => pg.socket(conn),
+    () => pg.query_progress(conn),
   );
   while (true) {
-    const h = pg.cp3pg_get_result(conn);
+    const h = pg.get_result(conn);
     if (h === 0) {
       return undefined;
     }
-    const s = pg.cp3pg_result_status(h);
+    const s = pg.result_status(h);
     if (s === RESULT_FATAL_ERROR) {
       // Surface the error as a rejected drain so callers see it.
-      const msg = pg.cp3pg_result_error(h);
-      pg.cp3pg_clear(h);
+      const msg = pg.result_error(h);
+      pg.clear(h);
       throw new Error(msg);
     }
-    pg.cp3pg_clear(h);
+    pg.clear(h);
   }
 }
 
@@ -251,8 +247,8 @@ async function drainPrepare(conn: number): Promise<undefined> {
 // Run a simple-protocol query (no parameters). Returns a result handle, or
 // 0 when libpq produced no result. A SQL error is still a result: check
 // resultOk(). The result handle must be released with clear().
-export async function query(conn: number, sql: string): Promise<number> {
-  if (pg.cp3pg_send_query(conn, sql) !== 0) {
+export async function query(conn: i64, sql: string): Promise<i64> {
+  if (pg.send_query(conn, sql) !== 0) {
     return 0;
   }
   const res = await drainLast(conn, 0);
@@ -263,9 +259,9 @@ export async function query(conn: number, sql: string): Promise<number> {
 // finished within `statementTimeout` milliseconds. The cancelled statement
 // reports its own error result with SQLSTATE 57014; check resultOk() and
 // resultSqlstate().
-export async function queryTimeout(conn: number, sql: string,
-                                   statementTimeout: number): Promise<number> {
-  if (pg.cp3pg_send_query(conn, sql) !== 0) {
+export async function queryTimeout(conn: i64, sql: string,
+                                   statementTimeout: i32): Promise<i64> {
+  if (pg.send_query(conn, sql) !== 0) {
     return 0;
   }
   const res = await drainLast(conn, statementTimeout);
@@ -276,8 +272,8 @@ export async function queryTimeout(conn: number, sql: string,
 // "packed" is produced by textParam()/intParam()/realParam()/boolParam()/
 // nilParam() and joined with " " (or pack2/pack3). Returns a result handle,
 // or 0 on failure.
-export async function queryParams(conn: number, sql: string, packed: string): Promise<number> {
-  if (pg.cp3pg_send_query_params(conn, sql, packed, 0) !== 0) {
+export async function queryParams(conn: i64, sql: string, packed: string): Promise<i64> {
+  if (pg.send_query_params(conn, sql, packed, 0) !== 0) {
     return 0;
   }
   return await drainLast(conn, 0);
@@ -286,17 +282,18 @@ export async function queryParams(conn: number, sql: string, packed: string): Pr
 // Like queryParams(), but the statement is cancelled by PQcancel when it
 // has not finished within `statementTimeout` milliseconds (SQLSTATE 57014
 // surfaces in the result when the cancel wins).
-export async function queryParamsTimeout(conn: number, sql: string,
+export async function queryParamsTimeout(conn: i64, sql: string,
                                          packed: string,
-                                         statementTimeout: number): Promise<number> {
-  if (pg.cp3pg_send_query_params(conn, sql, packed, 0) !== 0) {
+                                         statementTimeout: i32): Promise<i64> {
+  if (pg.send_query_params(conn, sql, packed, 0) !== 0) {
     return 0;
   }
   return await drainLast(conn, statementTimeout);
 }
 
 // queryParams with a binary result format (see valueBinary()).
-export async function queryParamsBinary(conn: number, sql: string, packed: string): Promise<number> {  if (pg.cp3pg_send_query_params(conn, sql, packed, 1) !== 0) {
+export async function queryParamsBinary(conn: i64, sql: string, packed: string): Promise<i64> {
+  if (pg.send_query_params(conn, sql, packed, 1) !== 0) {
     return 0;
   }
   return await drainLast(conn, 0);
@@ -305,8 +302,8 @@ export async function queryParamsBinary(conn: number, sql: string, packed: strin
 // Create a named server-side prepared statement. `nparams` is the number of
 // parameters the statement expects. Returns true on success; false and
 // lastError() then carry the failure.
-export async function prepare(conn: number, name: string, sql: string, nparams: number): Promise<boolean> {
-  if (pg.cp3pg_send_prepare(conn, name, sql, nparams) !== 0) {
+export async function prepare(conn: i64, name: string, sql: string, nparams: i32): Promise<bool> {
+  if (pg.send_prepare(conn, name, sql, nparams) !== 0) {
     return false;
   }
   try {
@@ -321,22 +318,22 @@ export async function prepare(conn: number, name: string, sql: string, nparams: 
 // Execute a previously prepared statement on this connection. Returns a
 // result handle, or 0 when the name is unknown on this connection or the
 // send fails. Call prepare() first.
-export async function executePrepared(conn: number, name: string, packed: string): Promise<number> {
+export async function executePrepared(conn: i64, name: string, packed: string): Promise<i64> {
   if (!preparedStatements.has(preparedKey(conn, name))) {
     return 0;
   }
-  if (pg.cp3pg_send_query_prepared(conn, name, packed, 0) !== 0) {
+  if (pg.send_query_prepared(conn, name, packed, 0) !== 0) {
     return 0;
   }
   return await drainLast(conn, 0);
 }
 
 // Execute a previously prepared statement with a binary result format.
-export async function executePreparedBinary(conn: number, name: string, packed: string): Promise<number> {
+export async function executePreparedBinary(conn: i64, name: string, packed: string): Promise<i64> {
   if (!preparedStatements.has(preparedKey(conn, name))) {
     return 0;
   }
-  if (pg.cp3pg_send_query_prepared(conn, name, packed, 1) !== 0) {
+  if (pg.send_query_prepared(conn, name, packed, 1) !== 0) {
     return 0;
   }
   return await drainLast(conn, 0);
@@ -349,7 +346,7 @@ export async function executePreparedBinary(conn: number, name: string, packed: 
 // Run a statement and return its affected-row count. Returns -1 when
 // libpq could not produce a result or the statement failed (see
 // lastError()/resultError() semantics: the result handle is released).
-export async function execute(conn: number, sql: string): Promise<number> {
+export async function execute(conn: i64, sql: string): Promise<i32> {
   const res = await query(conn, sql);
   if (res === 0) {
     return -1;
@@ -358,7 +355,7 @@ export async function execute(conn: number, sql: string): Promise<number> {
 }
 
 // Same for an extended-protocol query with packed parameters.
-export async function executeParams(conn: number, sql: string, packed: string): Promise<number> {
+export async function executeParams(conn: i64, sql: string, packed: string): Promise<i32> {
   const res = await queryParams(conn, sql, packed);
   if (res === 0) {
     return -1;
@@ -366,21 +363,21 @@ export async function executeParams(conn: number, sql: string, packed: string): 
   return finishExecute(res);
 }
 
-function finishExecute(res: number): number {
+function finishExecute(res: i64): i32 {
   if (!isOk(res)) {
-    pg.cp3pg_clear(res);
+    pg.clear(res);
     return -1;
   }
-  const n = pg.cp3pg_affected(res);
-  pg.cp3pg_clear(res);
+  const n = pg.affected(res);
+  pg.clear(res);
   return n;
 }
 
 // Run fn inside a transaction on the given connection; COMMIT on success,
 // ROLLBACK on throw. The nested queries see the same connection, so they
 // participate in the transaction.
-export async function transaction(conn: number,
-                                  fn: (conn: number) => Promise<undefined>):
+export async function transaction(conn: i64,
+                                  fn: (conn: i64) => Promise<undefined>):
     Promise<undefined> {
   await query(conn, "BEGIN");
   let failed = false;
@@ -401,7 +398,7 @@ export async function transaction(conn: number,
   return undefined;
 }
 
-function isOk(res: number): boolean {
-  const s = pg.cp3pg_result_status(res);
-  return s >= 0 && s !== RESULT_FATAL_ERROR && pg.cp3pg_result_error(res) === "";
+function isOk(res: i64): bool {
+  const s = pg.result_status(res);
+  return s >= 0 && s !== RESULT_FATAL_ERROR && pg.result_error(res) === "";
 }

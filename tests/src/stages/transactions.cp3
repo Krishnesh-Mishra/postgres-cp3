@@ -12,9 +12,9 @@ import {
   resultOk,
   valueByName,
 } from "../../../src/result.cp3";
-import { val } from "../support/fixtures.cp3";
+
 import { clientConninfo } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectTrue, expectFalse, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("transactions");
@@ -56,7 +56,7 @@ export async function run(): Promise<undefined> {
   clear(r3);
 
   // transaction(): success path commits.
-  await transaction(conn, async (conn: number): Promise<undefined> => {
+  await transaction(conn, async (conn: i64): Promise<undefined> => {
     await query(conn, "insert into cp3_test_tx (id, note) values (3, 'helper')");
     return undefined;
   });
@@ -67,7 +67,7 @@ export async function run(): Promise<undefined> {
   // transaction(): throw path rolls back.
   let helperThrew = false;
   try {
-    await transaction(conn, async (conn: number): Promise<undefined> => {
+    await transaction(conn, async (conn: i64): Promise<undefined> => {
       await query(conn, "insert into cp3_test_tx (id, note) values (4, 'gone')");
       throw new Error("boom");
     });

@@ -3,48 +3,51 @@
 // This module declares the beta-one surface; it has no runtime code.
 // The compiler loads `.cp3/native/postgres/native.json` for the
 // C++ names, argument conversions and link metadata.
+//
+// Rejected declarations (not exposed by this binding):
+//   - skipped 2624 declaration(s) from system or transitive headers were skipped (outside this binding's public include roots)
 
-export function cp3pg_connect_start(conninfo: string): number;
-export function cp3pg_connect_progress(conn: number): number;
-export function cp3pg_socket(conn: number): number;
-export function cp3pg_close(conn: number): void;
-export function cp3pg_status(conn: number): number;
-export function cp3pg_error(conn: number): string;
-export function cp3pg_last_error(): string;
-export function cp3pg_send_query(conn: number, sql: string): number;
-export function cp3pg_send_query_params(conn: number, sql: string, packed: string, result_format: number): number;
-export function cp3pg_send_prepare(conn: number, name: string, sql: string, nparams: number): number;
-export function cp3pg_send_query_prepared(conn: number, name: string, packed: string, result_format: number): number;
-export function cp3pg_flush(conn: number): number;
-export function cp3pg_query_progress(conn: number): number;
-export function cp3pg_enter_pipeline(conn: number): number;
-export function cp3pg_exit_pipeline(conn: number): number;
-export function cp3pg_pipeline_sync(conn: number): number;
-export function cp3pg_pipeline_status(conn: number): number;
-export function cp3pg_get_result(conn: number): number;
-export function cp3pg_result_diag(res: number, field: number): string;
-export function cp3pg_result_status(res: number): number;
-export function cp3pg_result_error(res: number): string;
-export function cp3pg_cmd_status(res: number): string;
-export function cp3pg_affected(res: number): number;
-export function cp3pg_ntuples(res: number): number;
-export function cp3pg_nfields(res: number): number;
-export function cp3pg_fname(res: number, col: number): string;
-export function cp3pg_fnumber(res: number, name: string): number;
-export function cp3pg_ftype(res: number, col: number): number;
-export function cp3pg_getvalue(res: number, row: number, col: number): string;
-export function cp3pg_getvalue_decoded(res: number, row: number, col: number): string;
-export function cp3pg_getisnull(res: number, row: number, col: number): number;
-export function cp3pg_clear(res: number): void;
-export function cp3pg_escape_literal(conn: number, value: string): string;
-export function cp3pg_escape_identifier(conn: number, value: string): string;
-export function cp3pg_cancel_start(conn: number): number;
-export function cp3pg_cancel_progress(handle: number): number;
-export function cp3pg_cancel_socket(handle: number): number;
-export function cp3pg_cancel_status(handle: number): number;
-export function cp3pg_cancel_error(handle: number): string;
-export function cp3pg_cancel_finish(handle: number): void;
-export function cp3pg_cancel_reset(handle: number): void;
-export function cp3pg_lib_version(): number;
-export function cp3pg_server_version(conn: number): number;
+export function connect_start(conninfo: string): i64;
+export function connect_progress(conn: i64): i32;
+export function socket(conn: i64): i32;
+export function close(conn: i64): undefined;
+export function status(conn: i64): i32;
+export function error(conn: i64): string;
+export function last_error(): string;
+export function send_query(conn: i64, sql: string): i32;
+export function send_query_params(conn: i64, sql: string, packed: string, result_format: i32): i32;
+export function send_prepare(conn: i64, name: string, sql: string, nparams: i32): i32;
+export function send_query_prepared(conn: i64, name: string, packed: string, result_format: i32): i32;
+export function flush(conn: i64): i32;
+export function query_progress(conn: i64): i32;
+export function enter_pipeline(conn: i64): i32;
+export function exit_pipeline(conn: i64): i32;
+export function pipeline_sync(conn: i64): i32;
+export function pipeline_status(conn: i64): i32;
+export function get_result(conn: i64): i64;
+export function result_diag(res: i64, field: i32): string;
+export function result_status(res: i64): i32;
+export function result_error(res: i64): string;
+export function cmd_status(res: i64): string;
+export function affected(res: i64): i32;
+export function ntuples(res: i64): i32;
+export function nfields(res: i64): i32;
+export function fname(res: i64, col: i32): string;
+export function fnumber(res: i64, name: string): i32;
+export function ftype(res: i64, col: i32): i32;
+export function getvalue(res: i64, row: i32, col: i32): string;
+export function getvalue_decoded(res: i64, row: i32, col: i32): string;
+export function getisnull(res: i64, row: i32, col: i32): i32;
+export function clear(res: i64): undefined;
+export function escape_literal(conn: i64, value: string): string;
+export function escape_identifier(conn: i64, value: string): string;
+export function cancel_start(conn: i64): i64;
+export function cancel_progress(handle: i64): i32;
+export function cancel_socket(handle: i64): i32;
+export function cancel_status(handle: i64): i32;
+export function cancel_error(handle: i64): string;
+export function cancel_finish(handle: i64): undefined;
+export function cancel_reset(handle: i64): undefined;
+export function lib_version(): i32;
+export function server_version(conn: i64): i32;
 

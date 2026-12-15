@@ -21,7 +21,6 @@ import {
   query,
   prepare,
   executePrepared,
-  executeParams,
 } from "../../src/client.cp3";
 import {
   clear,
@@ -53,7 +52,7 @@ function clientConninfo(): string {
 
 const CI = clientConninfo();
 
-async function benchSelect1(conn: number, iterations: number): Promise<undefined> {
+async function benchSelect1(conn: i64, iterations: i32): Promise<undefined> {
   let watch = time.stopwatch();
   watch.start();
   for (let i = 0; i < iterations; i = i + 1) {
@@ -65,11 +64,11 @@ async function benchSelect1(conn: number, iterations: number): Promise<undefined
   watch.stop();
   const ms = watch.elapsed();
   console.log("cp3 select1 " + iterations.toString() + " " + ms.toString() + " " +
-              (iterations > 0 ? (ms * 1000.0) / iterations : 0).toString());
+              (iterations > 0 ? (ms * 1000.0) / parseTo<f64>(iterations) : 0.0).toString());
   return undefined;
 }
 
-async function benchSeries(conn: number, iterations: number): Promise<undefined> {
+async function benchSeries(conn: i64, iterations: i32): Promise<undefined> {
   let watch = time.stopwatch();
   watch.start();
   for (let i = 0; i < iterations; i = i + 1) {
@@ -89,11 +88,11 @@ async function benchSeries(conn: number, iterations: number): Promise<undefined>
   watch.stop();
   const ms = watch.elapsed();
   console.log("cp3 series " + iterations.toString() + " " + ms.toString() + " " +
-              (iterations > 0 ? (ms * 1000.0) / iterations : 0).toString());
+              (iterations > 0 ? (ms * 1000.0) / parseTo<f64>(iterations) : 0.0).toString());
   return undefined;
 }
 
-async function benchInsert500(conn: number, batches: number): Promise<undefined> {
+async function benchInsert500(conn: i64, batches: i32): Promise<undefined> {
   // One multi-VALUES INSERT per batch, inside one transaction each.
   let values = "";
   for (let i = 0; i < 500; i = i + 1) {
@@ -128,11 +127,11 @@ async function benchInsert500(conn: number, batches: number): Promise<undefined>
   const ms = watch.elapsed();
   const ops = batches * 500;
   console.log("cp3 insert500 " + ops.toString() + " " + ms.toString() + " " +
-              (ops > 0 ? (ms * 1000.0) / ops : 0).toString());
+              (ops > 0 ? (ms * 1000.0) / parseTo<f64>(ops) : 0.0).toString());
   return undefined;
 }
 
-async function benchPrepared(conn: number, iterations: number): Promise<undefined> {
+async function benchPrepared(conn: i64, iterations: i32): Promise<undefined> {
   const ok = await prepare(conn, "bench_prep", "select $1::int", 1);
   if (!ok) {
     console.error("prepare failed");
@@ -141,7 +140,7 @@ async function benchPrepared(conn: number, iterations: number): Promise<undefine
   let watch = time.stopwatch();
   watch.start();
   for (let i = 0; i < iterations; i = i + 1) {
-    const res = await executePrepared(conn, "bench_prep", intParam(i));
+    const res = await executePrepared(conn, "bench_prep", intParam(parseTo<i64>(i)));
     if (res > 0) {
       clear(res);
     }
@@ -149,14 +148,14 @@ async function benchPrepared(conn: number, iterations: number): Promise<undefine
   watch.stop();
   const ms = watch.elapsed();
   console.log("cp3 prepared " + iterations.toString() + " " + ms.toString() + " " +
-              (iterations > 0 ? (ms * 1000.0) / iterations : 0).toString());
+              (iterations > 0 ? (ms * 1000.0) / parseTo<f64>(iterations) : 0.0).toString());
   return undefined;
 }
 
 // Module-scope completion counter for the 16-concurrent burst (closures
 // cannot mutate locals, but they can call module functions which can).
 let poolDone = 0;
-function poolBurstDone(res: number): undefined {
+function poolBurstDone(res: i64): undefined {
   if (res > 0) {
     clear(res);
   }
@@ -166,7 +165,7 @@ function poolBurstDone(res: number): undefined {
 
 // 16 concurrent pg_sleep(0.1) queries should finish in roughly one sleep
 // duration when the pool can actually run 16 clients at once.
-async function benchPool16(pool: number): Promise<undefined> {
+async function benchPool16(pool: i32): Promise<undefined> {
   poolDone = 0;
   let watch = time.stopwatch();
   watch.start();

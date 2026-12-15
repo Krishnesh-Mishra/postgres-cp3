@@ -1,6 +1,6 @@
 # postgres test suite
 
-A 177-assertion test suite for the `postgres` package. The suite is a
+An integration test suite for the `postgres` package. The suite is a
 self-contained cp3 application that imports the package source directly and
 connects to a local PostgreSQL server.
 

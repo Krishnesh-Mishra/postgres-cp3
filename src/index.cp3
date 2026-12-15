@@ -18,10 +18,6 @@
 //   postgres.clear(res);
 //   await postgres.poolEnd(pool);
 //
-// Rows are read through free functions (valueByName/value/isNull); the API
-// is entirely free functions over integer handles, because class instances
-// do not cross module boundaries in this compiler.
-//
 // This module re-exports the full public surface of the package.
 
 import native "postgres" as pg;
@@ -185,8 +181,8 @@ export {
 };
 
 // libpq's compiled-in version, e.g. 170006 for 17.6.
-export function libVersion(): number {
-  return pg.cp3pg_lib_version();
+export function libVersion(): i32 {
+  return pg.lib_version();
 }
 
 export default {

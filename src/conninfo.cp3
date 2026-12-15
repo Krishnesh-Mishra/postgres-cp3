@@ -4,7 +4,7 @@
 // libpq expects.
 export function quoteConninfoField(value: string): string {
   let out = "'";
-  for (let i = 0; i < value.length; i = i + 1) {
+  for (let i: usize = 0; i < value.length; i = i + 1) {
     const ch = value.charAt(i);
     if (ch === "\\" || ch === "'") {
       out = out + "\\";
@@ -17,7 +17,7 @@ export function quoteConninfoField(value: string): string {
 // Assemble a conninfo string from the common fields. Values are quoted,
 // so spaces, quotes and backslashes survive. Fields are always emitted
 // (empty values keep libpq defaults), matching the original conninfo().
-export function conninfo(host: string, port: number, database: string,
+export function conninfo(host: string, port: i32, database: string,
                          user: string, password: string): string {
   return "host=" + quoteConninfoField(host) +
          " port=" + port.toString() +

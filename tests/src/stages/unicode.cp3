@@ -8,7 +8,7 @@ import {
 import { valueByName, clear } from "../../../src/result.cp3";
 import { textParam } from "../../../src/params.cp3";
 import { clientConninfo } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("Unicode and larger values");

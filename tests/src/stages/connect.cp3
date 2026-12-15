@@ -9,8 +9,8 @@ import {
   status,
   connectionError,
 } from "../../../src/client.cp3";
-import { clientConninfo, host, port, database, user } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { clientConninfo, host, port, user } from "../support/env.cp3";
+import { section, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("connection lifecycle");
@@ -23,7 +23,7 @@ export async function run(): Promise<undefined> {
 
   // A failed connection returns 0 and fills lastError().
   const bad = await connect("host=127.0.0.1 port=1 dbname=cp3_test user=postgres connect_timeout=2");
-  expectNumber("invalid connect returns 0", bad, 0);
+  expectTrue("invalid connect returns 0", bad === 0);
   expectTrue("lastError after an invalid connect", lastError().length > 0);
 
   // Wrong database also fails.
@@ -32,7 +32,7 @@ export async function run(): Promise<undefined> {
     " dbname=cp3_definitely_missing_database user=" + user() +
     " connect_timeout=2"
   );
-  expectNumber("connecting to a missing database fails", badDb, 0);
+  expectTrue("connecting to a missing database fails", badDb === 0);
   expectTrue("lastError after missing database", lastError().length > 0);
 
   // Unroutable host with a tight timeout must fail fast-ish.
@@ -40,7 +40,7 @@ export async function run(): Promise<undefined> {
     "host=192.0.2.1 port=1 dbname=cp3_test user=" + user() +
     " connect_timeout=1"
   );
-  expectNumber("connect to an unroutable host fails", unreach, 0);
+  expectTrue("connect to an unroutable host fails", unreach === 0);
 
   // Defensive handle values.
   expectFalse("isOpen(0)", isOpen(0));

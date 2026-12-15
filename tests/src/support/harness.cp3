@@ -14,11 +14,11 @@ export function section(name: string): undefined {
   return undefined;
 }
 
-export function passCount(): number {
+export function passCount(): i32 {
   return passed;
 }
 
-export function failureCount(): number {
+export function failureCount(): i32 {
   return failed;
 }
 
@@ -38,7 +38,7 @@ export function fail(name: string, detail: string): undefined {
   return undefined;
 }
 
-export function expectTrue(name: string, condition: boolean): undefined {
+export function expectTrue(name: string, condition: bool): undefined {
   if (condition) {
     ok(name);
   } else {
@@ -47,7 +47,7 @@ export function expectTrue(name: string, condition: boolean): undefined {
   return undefined;
 }
 
-export function expectFalse(name: string, condition: boolean): undefined {
+export function expectFalse(name: string, condition: bool): undefined {
   if (!condition) {
     ok(name);
   } else {
@@ -56,8 +56,8 @@ export function expectFalse(name: string, condition: boolean): undefined {
   return undefined;
 }
 
-export function expectNumber(name: string, actual: number,
-                             expected: number): undefined {
+export function expectNumber(name: string, actual: i32,
+                             expected: i32): undefined {
   if (actual === expected) {
     ok(name);
   } else {
@@ -66,8 +66,8 @@ export function expectNumber(name: string, actual: number,
   return undefined;
 }
 
-export function expectAtLeast(name: string, actual: number,
-                              minimum: number): undefined {
+export function expectAtLeast(name: string, actual: i32,
+                              minimum: i32): undefined {
   if (actual >= minimum) {
     ok(name);
   } else {

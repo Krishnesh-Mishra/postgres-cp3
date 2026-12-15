@@ -11,7 +11,7 @@ import {
   RESULT_EMPTY_QUERY,
   libVersion,
 } from "../../../src/index.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, expectNumber, expectAtLeast } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("libpq build information");

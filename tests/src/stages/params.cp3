@@ -32,7 +32,7 @@ import {
   val,
 } from "../support/fixtures.cp3";
 import { clientConninfo } from "../support/env.cp3";
-import { section, passCount, failureCount, ok, fail, expectTrue, expectFalse, expectNumber, expectAtLeast, expectString, expectNonEmpty, expectContains, expectStartsWith } from "../support/harness.cp3";
+import { section, ok, expectTrue, expectFalse, expectString } from "../support/harness.cp3";
 
 export async function run(): Promise<undefined> {
   section("parameterized queries");
@@ -55,6 +55,11 @@ export async function run(): Promise<undefined> {
     "select $1::int + $2::int + $3::int as total",
     pack3(intParam(10), intParam(20), intParam(12)));
   expectString("int parameters sum", val(r3, 0, "total"), "42");
+
+  const wide = await queryParams(conn, "select $1::bigint as v",
+                                 intParam(9007199254740993));
+  expectString("bigint retains precision above 2^53", val(wide, 0, "v"), "9007199254740993");
+  clear(wide);
 
   const rReal = await queryParams(conn, "select $1::float8 as v",
                                    realParam(2.5));
@@ -109,7 +114,7 @@ export async function run(): Promise<undefined> {
 
   // executePrepared without prior prepare returns 0.
   const unprepared = await executePrepared(conn, "cp3_missing_name", intParam(1));
-  expectNumber("execute without prepare returns 0", unprepared, 0);
+  expectTrue("execute without prepare returns 0", unprepared === 0);
 
   // Binary prepared execution works too.
   const pBin = await executePreparedBinary(conn, "cp3_test_prepared", intParam(7));

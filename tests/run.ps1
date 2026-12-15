@@ -163,11 +163,10 @@ Remove-Item Env:CP3_PG_CONNINFO -ErrorAction SilentlyContinue
 
 $exitCode = 1
 try {
-    # cp3 refuses to overwrite the native DLLs it copies next to the
-    # executable, so always start from a clean output directory.
-    Remove-Item -Recurse -Force (Join-Path $tests ".cp3\out") -ErrorAction SilentlyContinue
-
     Push-Location $tests
+    # CP3 0.4.0 can emit a duplicate #include when reusing cached native imports.
+    & $cp3Exe clean
+    if ($LASTEXITCODE -ne 0) { throw "cp3 clean failed" }
     & $cp3Exe run src\main.cp3
     $exitCode = $LASTEXITCODE
 } finally {
