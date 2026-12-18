@@ -11,8 +11,8 @@ libpq 17.6 headers; runtime DLLs vendored from PostgreSQL 17.x).
 - Server-side prepared statements, binary result formats, query cancellation
   (`pg_cancel_backend` / `PQcancel`), and a connection pool.
 
-Version 0.3.0 targets **CP3 0.4.0 on Windows x64**. Download
-[`postgres.cp3pak`](https://github.com/Krishnesh-Mishra/postgres-cp3/releases/download/v0.3.0/postgres.cp3pak)
+Version 0.4.0 targets **CP3 0.4.1 on Windows x64**. Download
+[`postgres.cp3pak`](https://github.com/Krishnesh-Mishra/postgres-cp3/releases/download/v0.4.0/postgres.cp3pak)
 and run `cp3 install postgres.cp3pak` from your application directory.
 
 ## Quick start
@@ -218,6 +218,97 @@ out-of-band (another connection calls `pg_cancel_backend`, see the
 cancellation stage of the test suite) or client-side via
 `queryTimeout`/`queryParamsTimeout`.
 
+### createClient wrapper
+
+`createClient` returns a worker-local `PostgresClient` facade over the
+pool. It is additive: every free function above keeps its exact behavior
+when the wrapper is not used.
+
+```cp3
+import { createClientWithOptions, PostgresConnectionOptions,
+         CreateClientOptions, clear, valueByName } from "postgres";
+
+const connection = new PostgresConnectionOptions();
+connection.host = "127.0.0.1";
+connection.port = 55432;        // 0 folds to 5432 (see keys below)
+connection.database = "cp3_test"; // dbname is an accepted alias
+connection.user = "postgres";
+// connection.password / hostaddr / sslmode / service stay "" unless set
+
+const options = new CreateClientOptions();
+options.shared = true;          // optional, default false
+options.poolSize = 4;           // optional, 0 -> 10
+
+const client = await createClientWithOptions(connection, options);
+const res = await client.query("select 1 as one");
+console.log("one:", valueByName(res, 0, "one"));
+clear(res);
+await client.close();
+```
+
+| Entry point | Description |
+|---|---|
+| `createClient(conninfoString, options?): Promise<PostgresClient>` | Raw libpq conninfo string form |
+| `createClientWithOptions(connectionOptions, options?): Promise<PostgresClient>` | Structured-fields form (primary sharing path) |
+| `PostgresConnectionOptions` | `host`, `port`, `database`/`dbname`, `user`, `password`, `hostaddr`, `sslmode`, `service` (all default `""`/`0`) |
+| `CreateClientOptions` | `shared: bool = false`, `poolSize: i32 = 0`, `timeout: i32 = 0` (pool acquisition timeout ms) |
+| `client.query(sql)` / `client.queryParams(sql, packed)` / `client.queryParamsBinary(sql, packed)` | Delegates to `poolQuery`/`poolQueryParams`/`poolQueryParamsBinary`; result handles follow `clear()` ownership |
+| `client.execute(sql)` / `client.executeParams(sql, packed)` | Delegates to `poolExecute`/`poolExecuteParams` |
+| `client.close(): Promise<undefined>` | Idempotent release (see below) |
+| `client.isClosed()` / `client.poolId` / `client.shared` | State inspection. For a shared client, `poolId` is 0 because there is no legacy pool handle. |
+
+Two entry points instead of one `string | options` parameter because
+cp3 0.4.0 cannot discriminate such a union (`typeof` narrowing is
+CP3401, `instanceof` is CP3406); for the same codegen reasons options
+are concrete classes (`new CreateClientOptions()`, set fields) rather
+than all-optional interfaces, and the parameterized query is the
+explicit `queryParams` method rather than an optional method parameter.
+
+Ownership and release:
+
+- `close()` releases the facade exactly once; later `close()` calls are
+  no-ops. Any query/execute on a released client throws a clear
+  `released` error.
+- Non-shared (default): `close()` calls `poolEnd()`. Because the native
+  legacy pool is still a singleton per module instance (see above), that ends the
+  one underlying pool for every non-shared wrapper on that module instance —
+  the same semantics existing `poolCreate` callers already have.
+- Creation probes the pool with a real query, so `createClient` rejects
+  (after cleaning up the half-created pool) when the server is
+  unreachable, instead of handing out a dead client.
+
+Sharing (`shared: true`, v1 semantics — one shared pool per process):
+
+- The runtime creates one owner-thread resource for this package. Its
+  factory creates a private pool and probes its connection. Creation fails
+  if the server is unavailable; the next attempt retries.
+- The owner checks the canonical conninfo key on every acquisition.
+  A different key while the pool is alive is rejected, preventing
+  a caller from changing another caller's database connection settings.
+- Each client forwards queries to the owner's pool. Closing one client
+  releases its own handle. The owner finalizer ends the pool after the
+  last handle and all forwarding operations finish. A new acquisition
+  can create a new pool. The legacy free-call pool has its own state.
+- `poolSize` and `timeout` are excluded from the key: the first shared
+  creator's values win and later differing values are ignored.
+- Key composition: the structured form canonicalizes to
+  `postgres:structured:` + a conninfo string built with `conninfo()`'s
+  quoting and field order (`host`, `port`, `dbname`, `user`,
+  `password`), with `port 0 -> 5432`, `database` falling back to
+  `dbname`, absent fields folded as quoted empty strings, and non-empty
+  `hostaddr`/`sslmode`/`service` appended in that order. Empty
+  host/user/database fold verbatim (`""`), not to libpq's
+  environment-dependent defaults, so pass fields explicitly when
+  sharing between callers that might omit them. The raw string form
+  keys as `postgres:raw:` + the exact string: ordering/spacing variants
+  of the same target are different keys (documented duplication —
+  prefer the structured form for sharing). Keys embed the password
+  (auth identity): never log conninfos or keys; wrapper errors exclude
+  them. `canonicalPoolKey()` / `canonicalPoolKeyForConninfo()` /
+  `buildConninfoString()` are exported for tests and diagnostics.
+
+> Shared clients use the SharedResource runtime in CP3 0.4.1.
+
 ## Benchmarks
 
 `benchmark/` has the same five workloads against libpq (C), this package
@@ -250,7 +341,8 @@ python benchmark/run.py --start-pg --pg-bin "<pg 17 bin>"   # throwaway cluster
 ## Known limitations
 
 - The bundled native libraries target Windows x64.
-- Pool state is shared across the process. Pipeline mode is internal to the shim.
+- Each worker has its own legacy pool state. Shared clients use a process-wide owner pool. Pipeline mode is internal to the shim.
+- The shared wrapper supports one connection configuration at a time per process.
 - If CP3 0.4.0 emits a duplicated `#include` for `postgres_shim.h` on a
   repeat build, run `cp3 clean` in the application directory before rebuilding.
   The test runner does this automatically.
@@ -270,6 +362,7 @@ postgres/
     index.cp3            # public API re-exports
     client.cp3           # connections + queries (async)
     pool.cp3             # the connection pool
+    createclient.cp3     # createClient/PostgresClient wrapper (+ shared)
     result.cp3           # result inspection + diag
     params.cp3           # parameter factories (textParam, intParam, ...)
     conninfo.cp3         # conninfo string construction
@@ -289,6 +382,7 @@ postgres/
     build.ps1            # rebuild shim (+binding regeneration)
   tests/
     src/                 # staged suite (main.cp3 + stages/*.cp3)
+    shared/              # 4-worker shared-pool harness (run-shared.ps1)
     run.ps1              # throwaway cluster + suite runner
   benchmark/
     cpp/  cp3/  node/    # libpq, this package, node-postgres

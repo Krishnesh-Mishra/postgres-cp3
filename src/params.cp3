@@ -8,8 +8,6 @@
 //   const packed = pack2(textParam("hello"), intParam(41));
 //   const res = await queryParams(conn, "select $1, $2", packed);
 
-import { Buffer } from "std/data";
-
 // "v:<base64-of-value-bytes>" for a text parameter. The server receives
 // the string's UTF-8 bytes.
 export function textParam(value: string): string {

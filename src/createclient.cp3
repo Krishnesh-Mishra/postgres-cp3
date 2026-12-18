@@ -1,0 +1,402 @@
+// createclient.cp3 - createClient() wrapper: a PostgresClient facade over
+// the connection pool, with optional process-wide sharing.
+//
+//   const opts = new CreateClientOptions();
+//   opts.shared = true;              // optional; default false
+//   opts.poolSize = 4;               // optional; 0 -> pool default (10)
+//   const client = await createClient("host=127.0.0.1 port=55432 ...", opts);
+//   const res = await client.query("select 1 as one");
+//   ...
+//   await client.close();
+//
+// Two entry points (cp3 0.4.0 cannot discriminate a string | options union
+// parameter - "typeof of this value has no static answer" CP3401, and
+// instanceof on such a union is CP3406):
+//   * createClient(conninfoString, options?)        - raw libpq conninfo,
+//     keyed VERBATIM for sharing (see Key composition below);
+//   * createClientWithOptions(connection, options?) - structured fields,
+//     canonicalized (this is the primary sharing path).
+// Both delegate to createClientInternal().
+//
+// PostgresClient is a worker-local facade: it wraps one pool handle and
+// delegates to the existing pool free functions (poolQuery, poolQueryParams,
+// poolExecute, ...). query() takes no packed-parameter argument: cp3 0.4.0
+// does not codegen omitted optional parameters on class methods (the call
+// site emits too few C++ arguments), so the parameterized form is the
+// explicit queryParams(sql, packed) method.
+//
+// Ownership: close() releases this facade exactly once (later close() calls
+// are no-ops). Shared clients only drop their SharedResource reference;
+// non-shared clients end "their" pool with poolEnd() - which, because
+// poolCreate() is a process-global singleton today (always returns 1), ends
+// the one underlying pool for every non-shared wrapper in the process.
+// Any query/execute on a released client throws a clear Error instead of
+// touching the pool. Result handles returned by query methods follow the
+// existing ownership rules: release them with clear().
+//
+// Shared semantics (v1): ONE shared pool per process.
+//   All callers acquire a single process-wide SharedResource entry for this
+//   package. Its owner stores the canonical connection key and private pool.
+//   After acquisition, each caller verifies the key through an owner method;
+//   mismatched keys are rejected without reconfiguring the live pool.
+//   The first creator's poolSize and timeout win. Final release closes the
+//   underlying pool after pending operations, on its owner thread.
+
+// Key composition:
+//   * Structured (primary): "postgres:structured:" + the conninfo string
+//     built by buildConninfoString(), which reuses conninfo()'s quoting and
+//     field order (host, port, dbname, user, password) with defaults folded:
+//     port 0 -> 5432, database falls back to dbname, absent fields become
+//     quoted empty strings exactly as conninfo() emits them. Non-empty
+//     hostaddr/sslmode/service are appended (in that fixed order, quoted)
+//     and are part of both the conninfo passed to poolCreate and the key.
+//     Note: empty host/user/dbname are folded verbatim (""), NOT to libpq's
+//     environment-dependent defaults ("localhost", OS user, db=user), so
+//     pass fields explicitly when sharing across callers that might omit
+//     them differently.
+//   * Raw string (fallback): "postgres:raw:" + the exact conninfo string.
+//     Ordering/spacing/quoting variants of the same target are DIFFERENT
+//     keys (documented duplication) - prefer the structured form to share.
+//   Keys embed the password (auth identity). Never log keys or conninfos;
+//   error messages in this file deliberately exclude them.
+//
+// SharedResource<T> forwards resource methods to the dedicated owner.
+// The optional owner finalizer awaits pool teardown after all references
+// and in-flight calls are released. The application sees a local facade.
+
+import { SharedResource } from "std/concurrency";
+import { lastError } from "./client.cp3";
+import { conninfo, quoteConninfoField } from "./conninfo.cp3";
+import {
+  PoolState,
+  poolCreate,
+  poolQuery,
+  poolQueryParams,
+  poolQueryParamsBinary,
+  poolExecute,
+  poolExecuteParams,
+  poolEnd,
+} from "./pool.cp3";
+import { clear } from "./result.cp3";
+
+// Structured connection fields for createClientWithOptions(). Construct with
+// `new PostgresConnectionOptions()` and set fields (class options are the
+// reliably-codegen'd pattern on cp3 0.4.0; all-optional interfaces are not).
+export class PostgresConnectionOptions {
+  /** Host name or IP. Empty = libpq default (folded verbatim into the key). */
+  host: string = "";
+  /** Port. 0 (default) folds to 5432 in the conninfo string and the key. */
+  port: i32 = 0;
+  /** Database name. Wins over dbname when non-empty. */
+  database: string = "";
+  /** Alias for database, used only when database is empty. */
+  dbname: string = "";
+  /** User name. Empty = libpq default (folded verbatim into the key). */
+  user: string = "";
+  /** Password. Part of the sharing key - never log option objects or keys. */
+  password: string = "";
+  /** Optional libpq hostaddr keyword; appended to the conninfo when set. */
+  hostaddr: string = "";
+  /** Optional libpq sslmode keyword; appended to the conninfo when set. */
+  sslmode: string = "";
+  /** Optional libpq service keyword; appended to the conninfo when set. */
+  service: string = "";
+}
+
+// Second-argument options for createClient()/createClientWithOptions().
+export class CreateClientOptions {
+  /** Share one process-wide pool via SharedResource (see file header). */
+  shared: bool = false;
+  /** Max live pool connections. 0 -> poolCreate default (10). First shared
+   *  creator wins; not part of the sharing key. */
+  poolSize: i32 = 0;
+  /** Pool acquisition timeout in ms, passed to poolCreate. 0 -> wait
+   *  forever. First shared creator wins; not part of the sharing key. */
+  timeout: i32 = 0;
+}
+
+// One private pool on the SharedResource owner thread. No owner operation
+// depends on the module singleton or a worker's global variables.
+export class SharedPoolResource {
+  canonicalKey!: string;
+  pool!: PoolState;
+  constructor(conninfo: string, key: string, poolSize: i32, timeout: i32) {
+    this.canonicalKey = key;
+    this.pool = new PoolState();
+    this.pool.poolCreate(conninfo, poolSize, timeout);
+  }
+
+  matchesKey(key: string): bool { return this.canonicalKey === key; }
+  async query(sql: string): Promise<i64> {
+    return await this.pool.poolQuery(1, sql);
+  }
+  async queryParams(sql: string, packed: string): Promise<i64> {
+    return await this.pool.poolQueryParams(1, sql, packed);
+  }
+  async queryParamsBinary(sql: string, packed: string): Promise<i64> {
+    return await this.pool.poolQueryParamsBinary(1, sql, packed);
+  }
+  async execute(sql: string): Promise<i32> {
+    return await this.pool.poolExecute(1, sql);
+  }
+  async executeParams(sql: string, packed: string): Promise<i32> {
+    return await this.pool.poolExecuteParams(1, sql, packed);
+  }
+  async close(): Promise<undefined> {
+    await this.pool.poolEnd(1);
+    return undefined;
+  }
+}
+
+// Worker-local facade over one pool handle. See the file header for
+// ownership and release semantics.
+export class PostgresClient {
+  poolId!: i32;
+  shared!: bool;
+  released!: bool;
+  releaseShared!: () => Promise<undefined>;
+  private sharedHandle!: SharedResource<SharedPoolResource>;
+  constructor(poolId: i32, shared: bool,
+              releaseShared: () => Promise<undefined>) {
+    this.poolId = poolId;
+    this.shared = shared;
+    this.released = false;
+    this.releaseShared = releaseShared;
+  }
+
+  attachSharedHandle(handle: SharedResource<SharedPoolResource>): undefined {
+    this.sharedHandle = handle;
+    return undefined;
+  }
+
+  isClosed(): bool {
+    return this.released;
+  }
+
+  private checkOpen(): undefined {
+    if (this.released) {
+      throw new Error("postgres: this client has been released (close() was " +
+                      "called); create a new one with createClient()");
+    }
+    return undefined;
+  }
+
+  // Simple-protocol query; returns a result handle (release with clear()).
+  async query(sql: string): Promise<i64> {
+    this.checkOpen();
+    if (this.shared) return await this.sharedHandle.query(sql);
+    return await poolQuery(this.poolId, sql);
+  }
+
+  // Extended-protocol query with packed parameters (see textParam &co).
+  async queryParams(sql: string, packed: string): Promise<i64> {
+    this.checkOpen();
+    if (this.shared) return await this.sharedHandle.queryParams(sql, packed);
+    return await poolQueryParams(this.poolId, sql, packed);
+  }
+
+  // Extended-protocol query with binary result format.
+  async queryParamsBinary(sql: string, packed: string): Promise<i64> {
+    this.checkOpen();
+    if (this.shared) return await this.sharedHandle.queryParamsBinary(sql, packed);
+    return await poolQueryParamsBinary(this.poolId, sql, packed);
+  }
+
+  // Simple-protocol DDL/DML; affected rows, or -1 on failure.
+  async execute(sql: string): Promise<i32> {
+    this.checkOpen();
+    if (this.shared) return await this.sharedHandle.execute(sql);
+    return await poolExecute(this.poolId, sql);
+  }
+
+  // Extended-protocol DDL/DML with packed parameters.
+  async executeParams(sql: string, packed: string): Promise<i32> {
+    this.checkOpen();
+    if (this.shared) return await this.sharedHandle.executeParams(sql, packed);
+    return await poolExecuteParams(this.poolId, sql, packed);
+  }
+
+  // Release this facade. Idempotent: later calls are no-ops. Shared clients
+  // only drop their SharedResource reference (the pool ends when the last
+  // shared client closes); non-shared clients poolEnd() the pool.
+  async close(): Promise<undefined> {
+    if (this.released) {
+      return undefined;
+    }
+    this.released = true;
+    if (this.shared) {
+      await this.releaseShared();
+    } else {
+      await poolEnd(this.poolId);
+    }
+    return undefined;
+  }
+}
+
+function resolvePort(port: i32): i32 {
+  if (port < 0) {
+    throw new Error("postgres: port must not be negative");
+  }
+  return port !== 0 ? port : 5432;
+}
+
+function resolveDatabase(options: PostgresConnectionOptions): string {
+  return options.database.length > 0 ? options.database : options.dbname;
+}
+
+// Canonical conninfo for structured options: conninfo()'s quoting/order
+// (host, port, dbname, user, password) with port 0 folded to 5432, plus
+// any non-empty hostaddr/sslmode/service extras appended in that order.
+// The same string is passed to poolCreate and used as the sharing-key base.
+export function buildConninfoString(options: PostgresConnectionOptions): string {
+  let out = conninfo(options.host, resolvePort(options.port),
+                     resolveDatabase(options), options.user, options.password);
+  if (options.hostaddr.length > 0) {
+    out = out + " hostaddr=" + quoteConninfoField(options.hostaddr);
+  }
+  if (options.sslmode.length > 0) {
+    out = out + " sslmode=" + quoteConninfoField(options.sslmode);
+  }
+  if (options.service.length > 0) {
+    out = out + " service=" + quoteConninfoField(options.service);
+  }
+  return out;
+}
+
+// Sharing key for structured options (primary path). Exported for tests and
+// diagnostics; contains the password - do not log.
+export function canonicalPoolKey(options: PostgresConnectionOptions): string {
+  return "postgres:structured:" + buildConninfoString(options);
+}
+
+// Sharing key for a raw conninfo string: the exact string, verbatim
+// (ordering variants duplicate - see the file header). Do not log.
+export function canonicalPoolKeyForConninfo(conninfoString: string): string {
+  return "postgres:raw:" + conninfoString;
+}
+
+const DIFFERENT_KEY_MESSAGE =
+  "postgres: a shared pool for a different conninfo is already alive; " +
+  "close all shared clients before creating a shared client with " +
+  "different connection settings (v1: one shared pool per process)";
+
+// Probe a freshly created pool with a real round-trip so createClient()
+// rejects on a dead server instead of returning a client whose first query
+// would fail. Returns false when the pool cannot serve a query.
+async function probePool(poolId: i32): Promise<bool> {
+  let ok = true;
+  try {
+    const res = await poolQuery(poolId, "select 1");
+    if (res === 0) {
+      ok = false;
+    } else {
+      clear(res);
+    }
+  } catch (err) {
+    ok = false;
+  }
+  return ok;
+}
+
+function connectionFailure(): Error {
+  const detail = lastError();
+  if (detail.length > 0) {
+    return new Error("postgres: could not connect to the server: " + detail);
+  }
+  return new Error("postgres: could not connect to the server");
+}
+
+async function createClientInternal(conninfoString: string,
+                                    canonicalKey: string,
+                                    shared: bool, poolSize: i32,
+                                    timeout: i32): Promise<PostgresClient> {
+  if (poolSize < 0) {
+    throw new Error("postgres: poolSize must not be negative");
+  }
+  if (timeout < 0) {
+    throw new Error("postgres: timeout must not be negative");
+  }
+
+  if (!shared) {
+    const poolId = poolCreate(conninfoString, poolSize, timeout);
+    const ok = await probePool(poolId);
+    if (!ok) {
+      const failure = connectionFailure();
+      await poolEnd(poolId);
+      throw new Error(failure.message);
+    }
+    return new PostgresClient(poolId, false,
+      async (): Promise<undefined> => undefined);
+  }
+
+  // A constant registry key ensures one owner pool in this release. The
+  // canonical connection key is verified on that owner to prevent reconfigure.
+  const factory = async (): Promise<SharedPoolResource> => {
+    const resource = new SharedPoolResource(conninfoString, canonicalKey,
+                                            poolSize, timeout);
+    let failure = new Error("PostgreSQL connection failed");
+    try {
+      const result = await resource.query("select 1");
+      if (result === 0) throw connectionFailure();
+      clear(result);
+      return resource;
+    } catch (err) {
+      failure = err;
+    }
+    await resource.close();
+    throw failure;
+  };
+  const handle = await SharedResource.getOrCreate(
+    "postgres-pool-v1", factory, undefined,
+    async (resource: SharedPoolResource): Promise<undefined> => {
+      await resource.close();
+      return undefined;
+    });
+  if (!(await handle.matchesKey(canonicalKey))) {
+    handle.release();
+    throw new Error(DIFFERENT_KEY_MESSAGE);
+  }
+  const releaseShared = async (): Promise<undefined> => {
+    handle.release();
+    return undefined;
+  };
+  const client = new PostgresClient(0, true, releaseShared);
+  client.attachSharedHandle(handle);
+  return client;
+}
+
+function flattenOptions(options: CreateClientOptions | undefined):
+    CreateClientOptions {
+  const out = new CreateClientOptions();
+  if (options !== undefined) {
+    out.shared = options.shared;
+    out.poolSize = options.poolSize;
+    out.timeout = options.timeout;
+  }
+  return out;
+}
+
+// Create a pooled client from a raw libpq conninfo string, e.g.
+// "host=127.0.0.1 port=55432 dbname=app user=app password=secret".
+// With shared:true the conninfo is keyed verbatim (ordering variants are
+// different keys - prefer createClientWithOptions() for sharing).
+export async function createClient(conninfoString: string,
+                                   options?: CreateClientOptions):
+    Promise<PostgresClient> {
+  const opts = flattenOptions(options);
+  return await createClientInternal(conninfoString,
+                                    canonicalPoolKeyForConninfo(conninfoString),
+                                    opts.shared, opts.poolSize, opts.timeout);
+}
+
+// Create a pooled client from structured connection fields. This is the
+// primary sharing path: the canonical key folds port 0 -> 5432 and uses
+// conninfo()'s quoting/order (see canonicalPoolKey).
+export async function createClientWithOptions(
+    connectionOptions: PostgresConnectionOptions,
+    options?: CreateClientOptions): Promise<PostgresClient> {
+  const opts = flattenOptions(options);
+  return await createClientInternal(buildConninfoString(connectionOptions),
+                                    canonicalPoolKey(connectionOptions),
+                                    opts.shared, opts.poolSize, opts.timeout);
+}

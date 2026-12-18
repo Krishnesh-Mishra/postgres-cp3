@@ -61,6 +61,14 @@ The tests exercise the package end to end (all against PostgreSQL 17.6):
 - **Unicode and large values** — multiline text, ~10 KiB strings
 - **Defensive handles** — behavior of `0`/unknown connection and result handles
 - **Connection lifecycle** — `close()` and idempotent double close
+- **createClient wrapper** — canonical-key folding (port `0` → 5432,
+  `dbname` alias, raw-string verbatim keys), non-shared
+  query/queryParams/execute + released-client errors, shared same-key
+  factory-once + refcounted close, different-conninfo-while-alive
+  error, dead-server rejection + retry, last-close re-create
+  (`tests/src/stages/sharedclient.cp3`)
+- **Shared pool across workers** — 4 workers, one shared pool proven via
+  `pg_stat_activity` backend counts (see `shared/README.md`)
 
 ## Caveats for the test harness
 

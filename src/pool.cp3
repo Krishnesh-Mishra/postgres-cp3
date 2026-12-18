@@ -6,7 +6,7 @@
 //   ...
 //   await poolEnd(pool);
 //
-// Pool state is shared within the process. The pool id is always 1.
+// The legacy free API keeps one pool per module instance. The pool id is always 1.
 //
 // Behavior:
 //   * up to `max` live connections (0 -> 10);
@@ -29,230 +29,283 @@ import {
   executeParams,
 } from "./client.cp3";
 
-let poolConninfo = "";
-let poolMax = 10;
-let poolTimeout = 0;
-let poolTotal = 0;
-let poolActive = 0;
-let poolEnded = false;
+export class PoolState {
+  poolConninfo: string = "";
+  poolMax: i32 = 10;
+  poolTimeout: i32 = 0;
+  poolTotal: i32 = 0;
+  poolActive: i32 = 0;
+  poolEnded: bool = false;
+  idle!: Queue<i64>;
 
-const idle = new Queue<i64>();
-
-// Create (or reconfigure) the singleton pool. `max` is the maximum live
-// connections (0 -> 10); `connectionTimeoutMillis` fails waiting
-// acquisitions after that many ms (0 -> wait forever). Returns the pool
-// id (always 1).
-export function poolCreate(conninfoString: string, max: i32,
-                           connectionTimeoutMillis: i32): i32 {
-  poolConninfo = conninfoString;
-  poolMax = max !== 0 ? max : 10;
-  poolTimeout = connectionTimeoutMillis;
-  poolEnded = false;
-  return 1;
-}
-
-export function poolSize(poolId: i32): i32 {
-  return poolTotal;
-}
-
-export function poolPending(poolId: i32): i32 {
-  return poolActive;
-}
-
-function dequeueIdle(): i64 {
-  const cached = idle.dequeue();
-  if (cached === undefined) {
-    return -1;
-  }
-  return cached;
-}
-
-// Acquire a connection from the pool. Resolves with a handle, or 0 when
-// the pool ended or the acquisition timed out. Pair with poolRelease().
-export async function poolAcquire(poolId: i32): Promise<i64> {
-  if (poolEnded) {
-    return 0;
+  constructor() {
+    this.idle = new Queue<i64>();
   }
 
-  // Fast path: an idle connection is available.
-  const cached = dequeueIdle();
-  if (cached !== -1) {
-    poolActive = poolActive + 1;
+  // Create (or reconfigure) the singleton pool. `max` is the maximum live
+  // connections (0 -> 10); `connectionTimeoutMillis` fails waiting
+  // acquisitions after that many ms (0 -> wait forever). Returns the pool
+  // id (always 1).
+  poolCreate(conninfoString: string, max: i32,
+                             connectionTimeoutMillis: i32): i32 {
+    this.poolConninfo = conninfoString;
+    this.poolMax = max !== 0 ? max : 10;
+    this.poolTimeout = connectionTimeoutMillis;
+    this.poolEnded = false;
+    return 1;
+  }
+
+  poolSize(poolId: i32): i32 {
+    return this.poolTotal;
+  }
+
+  poolPending(poolId: i32): i32 {
+    return this.poolActive;
+  }
+
+  dequeueIdle(): i64 {
+    const cached = this.idle.dequeue();
+    if (cached === undefined) {
+      return -1;
+    }
     return cached;
   }
 
-  // Open a new one if below the cap.
-  if (poolTotal < poolMax) {
-    poolTotal = poolTotal + 1;
-    const handle = await connect(poolConninfo);
-    if (handle === 0) {
-      poolTotal = poolTotal - 1;
+  // Acquire a connection from the pool. Resolves with a handle, or 0 when
+  // the pool ended or the acquisition timed out. Pair with this.poolRelease().
+  async poolAcquire(poolId: i32): Promise<i64> {
+    if (this.poolEnded) {
       return 0;
     }
-    poolActive = poolActive + 1;
-    return handle;
-  }
 
-  // Wait for the next release or the timeout. The claim and the cap check
-  // happen synchronously inside one coroutine step, so two waiters can't
-  // grab the same slot. Poll on a short timer: the event loop's timers are
-  // the only reliable wake source on this build.
-  let watch = time.stopwatch();
-  if (poolTimeout > 0) {
-    watch.start();
-  }
-  while (true) {
-    if (poolEnded) {
-      return 0;
+    // Fast path: an idle connection is available.
+    const cached = this.dequeueIdle();
+    if (cached !== -1) {
+      this.poolActive = this.poolActive + 1;
+      return cached;
     }
-    await sleep(5);
 
-    const retry = dequeueIdle();
-    if (retry !== -1) {
-      poolActive = poolActive + 1;
-      return retry;
-    }
-    if (poolTotal < poolMax) {
-      poolTotal = poolTotal + 1;
-      const handle = await connect(poolConninfo);
+    // Open a new one if below the cap.
+    if (this.poolTotal < this.poolMax) {
+      this.poolTotal = this.poolTotal + 1;
+      const handle = await connect(this.poolConninfo);
       if (handle === 0) {
-        poolTotal = poolTotal - 1;
+        this.poolTotal = this.poolTotal - 1;
         return 0;
       }
-      poolActive = poolActive + 1;
+      this.poolActive = this.poolActive + 1;
       return handle;
     }
-    if (poolTimeout > 0 && watch.elapsed() >= parseTo<f64>(poolTimeout)) {
-      return 0;
+
+    // Wait for the next release or the timeout. The claim and the cap check
+    // happen synchronously inside one coroutine step, so two waiters can't
+    // grab the same slot. Poll on a short timer: the event loop's timers are
+    // the only reliable wake source on this build.
+    let watch = time.stopwatch();
+    if (this.poolTimeout > 0) {
+      watch.start();
     }
+    while (true) {
+      if (this.poolEnded) {
+        return 0;
+      }
+      await sleep(5);
+
+      const retry = this.dequeueIdle();
+      if (retry !== -1) {
+        this.poolActive = this.poolActive + 1;
+        return retry;
+      }
+      if (this.poolTotal < this.poolMax) {
+        this.poolTotal = this.poolTotal + 1;
+        const handle = await connect(this.poolConninfo);
+        if (handle === 0) {
+          this.poolTotal = this.poolTotal - 1;
+          return 0;
+        }
+        this.poolActive = this.poolActive + 1;
+        return handle;
+      }
+      if (this.poolTimeout > 0 && watch.elapsed() >= parseTo<f64>(this.poolTimeout)) {
+        return 0;
+      }
+    }
+
+    // Unreachable; the loop only exits via return. Present so the
+    // compiler accepts the ending.
+    return 0;
   }
 
-  // Unreachable; the loop only exits via return. Present so the
-  // compiler accepts the ending.
-  return 0;
-}
+  // Release a connection previously acquired with this.poolAcquire().
+  async poolRelease(poolId: i32, handle: i64): Promise<undefined> {
+    this.poolActive = this.poolActive - 1;
 
-// Release a connection previously acquired with poolAcquire().
-export async function poolRelease(poolId: i32, handle: i64): Promise<undefined> {
-  poolActive = poolActive - 1;
+    if (this.poolEnded) {
+      this.poolTotal = this.poolTotal - 1;
+      close(handle);
+      return undefined;
+    }
 
-  if (poolEnded) {
-    poolTotal = poolTotal - 1;
-    close(handle);
+    this.idle.enqueue(handle);
     return undefined;
   }
 
-  idle.enqueue(handle);
-  return undefined;
+  // Run a simple-protocol query on the next available pooled connection.
+  // Returns a result handle, or 0 on failure.
+  async poolQuery(poolId: i32, sql: string): Promise<i64> {
+    return await this.poolRunQuery(poolId, sql, "", 0);
+  }
+
+  // Run an extended-protocol query (packed params) on a pooled connection.
+  async poolQueryParams(poolId: i32, sql: string,
+                                        packed: string): Promise<i64> {
+    return await this.poolRunQuery(poolId, sql, packed, 0);
+  }
+
+  // Run an extended-protocol query with a binary result format.
+  async poolQueryParamsBinary(poolId: i32, sql: string,
+                                              packed: string): Promise<i64> {
+    return await this.poolRunQuery(poolId, sql, packed, 1);
+  }
+
+  // Run a simple-protocol DDL/DML statement; returns the affected row count,
+  // or -1 on failure.
+  async poolExecute(poolId: i32, sql: string): Promise<i32> {
+    return await this.poolRunExecute(poolId, sql, "");
+  }
+
+  // Run an extended-protocol DDL/DML statement; returns the affected row
+  // count, or -1 on failure.
+  async poolExecuteParams(poolId: i32, sql: string,
+                                          packed: string): Promise<i32> {
+    return await this.poolRunExecute(poolId, sql, packed);
+  }
+
+  async poolRunQuery(poolId: i32, sql: string, packed: string,
+                              binary: i32): Promise<i64> {
+    const handle = await this.poolAcquire(poolId);
+    if (handle === 0) {
+      return 0;
+    }
+    let res: i64 = 0;
+    let failed = false;
+    let errorMessage = "unknown error";
+    try {
+      if (packed.length === 0) {
+        res = await query(handle, sql);
+      } else if (binary === 1) {
+        res = await queryParamsBinary(handle, sql, packed);
+      } else {
+        res = await queryParams(handle, sql, packed);
+      }
+    } catch (err) {
+      failed = true;
+      errorMessage = err.message;
+    }
+    await this.poolRelease(poolId, handle);
+    if (failed) {
+      throw new Error(errorMessage);
+    }
+    return res;
+  }
+
+  async poolRunExecute(poolId: i32, sql: string,
+                                packed: string): Promise<i32> {
+    const handle = await this.poolAcquire(poolId);
+    if (handle === 0) {
+      return -1;
+    }
+    let res = -1;
+    let failed = false;
+    let errorMessage = "unknown error";
+    try {
+      if (packed.length === 0) {
+        res = await execute(handle, sql);
+      } else {
+        res = await executeParams(handle, sql, packed);
+      }
+    } catch (err) {
+      failed = true;
+      errorMessage = err.message;
+    }
+    await this.poolRelease(poolId, handle);
+    if (failed) {
+      throw new Error(errorMessage);
+    }
+    return res;
+  }
+
+  // Close all idle connections and resolve once in-flight work drains.
+  async poolEnd(poolId: i32): Promise<undefined> {
+    this.poolEnded = true;
+
+    // Close everything idle.
+    while (true) {
+      const cached = this.dequeueIdle();
+      if (cached === -1) {
+        break;
+      }
+      this.poolTotal = this.poolTotal - 1;
+      close(cached);
+    }
+
+    // Wait for the last in-flight connection to be released (bounded).
+    let watch = time.stopwatch();
+    watch.start();
+    while (this.poolActive > 0) {
+      if (watch.elapsed() >= 10000) {
+        return undefined;
+      }
+      await sleep(5);
+    }
+    return undefined;
+  }
 }
 
-// Run a simple-protocol query on the next available pooled connection.
-// Returns a result handle, or 0 on failure.
+// The legacy free functions retain one pool per module instance. New shared
+// wrapper resources instantiate PoolState independently on their owner thread.
+const legacyPool = new PoolState();
+
+export function poolCreate(conninfoString: string, max: i32, connectionTimeoutMillis: i32): i32 {
+  return legacyPool.poolCreate(conninfoString, max, connectionTimeoutMillis);
+}
+
+export function poolSize(poolId: i32): i32 {
+  return legacyPool.poolSize(poolId);
+}
+
+export function poolPending(poolId: i32): i32 {
+  return legacyPool.poolPending(poolId);
+}
+
+export async function poolAcquire(poolId: i32): Promise<i64> {
+  return await legacyPool.poolAcquire(poolId);
+}
+
+export async function poolRelease(poolId: i32, handle: i64): Promise<undefined> {
+  return await legacyPool.poolRelease(poolId, handle);
+}
+
 export async function poolQuery(poolId: i32, sql: string): Promise<i64> {
-  return await poolRunQuery(poolId, sql, "", 0);
+  return await legacyPool.poolQuery(poolId, sql);
 }
 
-// Run an extended-protocol query (packed params) on a pooled connection.
-export async function poolQueryParams(poolId: i32, sql: string,
-                                      packed: string): Promise<i64> {
-  return await poolRunQuery(poolId, sql, packed, 0);
+export async function poolQueryParams(poolId: i32, sql: string, packed: string): Promise<i64> {
+  return await legacyPool.poolQueryParams(poolId, sql, packed);
 }
 
-// Run an extended-protocol query with a binary result format.
-export async function poolQueryParamsBinary(poolId: i32, sql: string,
-                                            packed: string): Promise<i64> {
-  return await poolRunQuery(poolId, sql, packed, 1);
+export async function poolQueryParamsBinary(poolId: i32, sql: string, packed: string): Promise<i64> {
+  return await legacyPool.poolQueryParamsBinary(poolId, sql, packed);
 }
 
-// Run a simple-protocol DDL/DML statement; returns the affected row count,
-// or -1 on failure.
 export async function poolExecute(poolId: i32, sql: string): Promise<i32> {
-  return await poolRunExecute(poolId, sql, "");
+  return await legacyPool.poolExecute(poolId, sql);
 }
 
-// Run an extended-protocol DDL/DML statement; returns the affected row
-// count, or -1 on failure.
-export async function poolExecuteParams(poolId: i32, sql: string,
-                                        packed: string): Promise<i32> {
-  return await poolRunExecute(poolId, sql, packed);
+export async function poolExecuteParams(poolId: i32, sql: string, packed: string): Promise<i32> {
+  return await legacyPool.poolExecuteParams(poolId, sql, packed);
 }
 
-async function poolRunQuery(poolId: i32, sql: string, packed: string,
-                            binary: i32): Promise<i64> {
-  const handle = await poolAcquire(poolId);
-  if (handle === 0) {
-    return 0;
-  }
-  let res: i64 = 0;
-  let failed = false;
-  let errorMessage = "unknown error";
-  try {
-    if (packed.length === 0) {
-      res = await query(handle, sql);
-    } else if (binary === 1) {
-      res = await queryParamsBinary(handle, sql, packed);
-    } else {
-      res = await queryParams(handle, sql, packed);
-    }
-  } catch (err) {
-    failed = true;
-    errorMessage = err.message;
-  }
-  await poolRelease(poolId, handle);
-  if (failed) {
-    throw new Error(errorMessage);
-  }
-  return res;
-}
-
-async function poolRunExecute(poolId: i32, sql: string,
-                              packed: string): Promise<i32> {
-  const handle = await poolAcquire(poolId);
-  if (handle === 0) {
-    return -1;
-  }
-  let res = -1;
-  let failed = false;
-  let errorMessage = "unknown error";
-  try {
-    if (packed.length === 0) {
-      res = await execute(handle, sql);
-    } else {
-      res = await executeParams(handle, sql, packed);
-    }
-  } catch (err) {
-    failed = true;
-    errorMessage = err.message;
-  }
-  await poolRelease(poolId, handle);
-  if (failed) {
-    throw new Error(errorMessage);
-  }
-  return res;
-}
-
-// Close all idle connections and resolve once in-flight work drains.
 export async function poolEnd(poolId: i32): Promise<undefined> {
-  poolEnded = true;
-
-  // Close everything idle.
-  while (true) {
-    const cached = dequeueIdle();
-    if (cached === -1) {
-      break;
-    }
-    poolTotal = poolTotal - 1;
-    close(cached);
-  }
-
-  // Wait for the last in-flight connection to be released (bounded).
-  let watch = time.stopwatch();
-  watch.start();
-  while (poolActive > 0) {
-    if (watch.elapsed() >= 10000) {
-      return undefined;
-    }
-    await sleep(5);
-  }
-  return undefined;
+  return await legacyPool.poolEnd(poolId);
 }

@@ -1,0 +1,215 @@
+// 11-sharedclient.cp3 - createClient() wrapper: canonical keys, non-shared
+// lifecycle, shared same-key refcounting, the different-key-while-alive
+// guard, dead-server rejection + retry, and last-close pool end.
+//
+// The multi-worker sharing proof lives in tests/shared/ (this stage is
+// single-threaded: it exercises the wrapper contract within one module
+// instance). Runs after the pool stage; leaves the pool ended behind it.
+
+import {
+  createClient,
+  createClientWithOptions,
+  PostgresConnectionOptions,
+  CreateClientOptions,
+  canonicalPoolKey,
+  canonicalPoolKeyForConninfo,
+} from "../../../src/createclient.cp3";
+import {
+  clear,
+} from "../../../src/result.cp3";
+import {
+  intParam,
+} from "../../../src/params.cp3";
+import { clientConninfo, host, port, database, user, password } from "../support/env.cp3";
+import { val } from "../support/fixtures.cp3";
+import { section, expectTrue, expectNumber, expectString, expectContains } from "../support/harness.cp3";
+
+function structuredOptions(): PostgresConnectionOptions {
+  const options = new PostgresConnectionOptions();
+  options.host = host();
+  options.port = port();
+  options.database = database();
+  options.user = user();
+  options.password = password();
+  return options;
+}
+
+function sharedOptions(poolSize: i32): CreateClientOptions {
+  const options = new CreateClientOptions();
+  options.shared = true;
+  options.poolSize = poolSize;
+  return options;
+}
+
+export async function run(): Promise<undefined> {
+  section("createClient wrapper");
+
+  // --- canonical key composition (pure, no server traffic) ----------------
+  const folded = new PostgresConnectionOptions();
+  folded.host = "127.0.0.1";
+  folded.port = 0;
+  folded.database = "cp3_test";
+  folded.user = "postgres";
+  expectString(
+    "structured key folds port 0 to 5432 with conninfo quoting/order",
+    canonicalPoolKey(folded),
+    "postgres:structured:host='127.0.0.1' port=5432 dbname='cp3_test' " +
+      "user='postgres' password=''"
+  );
+
+  const alias = new PostgresConnectionOptions();
+  alias.host = "127.0.0.1";
+  alias.port = 5432;
+  alias.dbname = "cp3_test";
+  alias.user = "postgres";
+  expectString("dbname alias folds to the same key as database",
+               canonicalPoolKey(alias), canonicalPoolKey(folded));
+
+  expectString("raw conninfo key is the exact string, verbatim",
+               canonicalPoolKeyForConninfo("port=5432 host='x'"),
+               "postgres:raw:port=5432 host='x'");
+
+  // --- non-shared wrapper (today's poolCreate/poolEnd behavior) ----------
+  const rawOptions = new CreateClientOptions();
+  rawOptions.poolSize = 2;
+  const raw = await createClient(clientConninfo(), rawOptions);
+
+  const r1 = await raw.query("select 7 as n");
+  expectString("non-shared query", val(r1, 0, "n"), "7");
+  clear(r1);
+
+  const r2 = await raw.queryParams("select $1::int as n", intParam(41));
+  expectString("non-shared queryParams", val(r2, 0, "n"), "41");
+  clear(r2);
+
+  await raw.execute("drop table if exists cp3_shared_probe");
+  const created = await raw.execute("create table cp3_shared_probe (n int)");
+  expectTrue("non-shared execute create", created >= 0);
+  const inserted = await raw.executeParams(
+    "insert into cp3_shared_probe values ($1)", intParam(5));
+  expectNumber("non-shared executeParams insert", inserted, 1);
+  const r3 = await raw.query("select n from cp3_shared_probe");
+  expectString("non-shared execute round-trip", val(r3, 0, "n"), "5");
+  clear(r3);
+  await raw.execute("drop table cp3_shared_probe");
+
+  await raw.close();
+  await raw.close();
+  expectTrue("close() is idempotent and marks the client closed",
+             raw.isClosed());
+
+  let afterCloseMessage = "";
+  try {
+    await raw.query("select 1");
+  } catch (err) {
+    afterCloseMessage = err.message;
+  }
+  expectContains("query after close throws a released error",
+                 afterCloseMessage, "released");
+
+  let afterCloseExecute = "";
+  try {
+    await raw.execute("select 1");
+  } catch (err) {
+    afterCloseExecute = err.message;
+  }
+  expectContains("execute after close throws a released error",
+                 afterCloseExecute, "released");
+
+  // --- shared: same key shares one pool, refcounted -----------------------
+  const connection = structuredOptions();
+  const s1 = await createClientWithOptions(connection, sharedOptions(2));
+  // A second creator with a different poolSize joins the same pool: the
+  // first creator's settings win (poolSize is excluded from the key).
+  const s2 = await createClientWithOptions(connection, sharedOptions(9));
+  // For serial requests the shared pool reuses its sole warm connection.
+  const pid1 = await s1.query("select pg_backend_pid() as pid");
+  const pid2 = await s2.query("select pg_backend_pid() as pid");
+  const initialPid = val(pid1, 0, "pid");
+  expectString("same-key serial clients reuse the same backend",
+               initialPid, val(pid2, 0, "pid"));
+  clear(pid1);
+  clear(pid2);
+
+  const q1 = await s1.query("select 11 as n");
+  expectString("first shared client queries", val(q1, 0, "n"), "11");
+  clear(q1);
+  const q2 = await s2.queryParams("select $1::int as n", intParam(12));
+  expectString("second shared client queries the same pool",
+               val(q2, 0, "n"), "12");
+  clear(q2);
+
+  // Different canonical key while the shared pool is alive: clear error,
+  // never a silent reconfigure of the singleton pool.
+  const otherConnection = structuredOptions();
+  otherConnection.database = database() + "_other";
+  let differentKeyMessage = "";
+  try {
+    await createClientWithOptions(otherConnection, sharedOptions(2));
+  } catch (err) {
+    differentKeyMessage = err.message;
+  }
+  expectContains("different conninfo while shared pool alive is an error",
+                 differentKeyMessage, "different conninfo");
+
+  // The raw-string form lives in a different key space, so it hits the
+  // same guard while a structured shared pool is alive (documented).
+  let rawWhileAliveMessage = "";
+  try {
+    await createClient(clientConninfo(), sharedOptions(2));
+  } catch (err) {
+    rawWhileAliveMessage = err.message;
+  }
+  expectContains("raw shared form while structured pool alive is an error",
+                 rawWhileAliveMessage, "different conninfo");
+
+  // Closing one shared client only drops its reference.
+  await s1.close();
+  let s1AfterClose = "";
+  try {
+    await s1.query("select 1");
+  } catch (err) {
+    s1AfterClose = err.message;
+  }
+  expectContains("closed shared client throws on use", s1AfterClose,
+                 "released");
+  const q3 = await s2.query("select 13 as n");
+  expectString("remaining shared client unaffected by another close",
+               val(q3, 0, "n"), "13");
+  clear(q3);
+  await s2.close();
+
+  // --- dead server: shared create rejects, retry after recovery works ----
+  const deadConnection = structuredOptions();
+  deadConnection.port = port() + 111;
+  let deadMessage = "";
+  try {
+    await createClientWithOptions(deadConnection, sharedOptions(2));
+  } catch (err) {
+    deadMessage = err.message;
+  }
+  expectContains("dead-server shared createClient rejects", deadMessage,
+                 "could not connect");
+
+  // Last close ended the pool (lifecycle release), so the same key now
+  // re-creates it: the factory runs again and queries work.
+  const s3 = await createClientWithOptions(connection, sharedOptions(2));
+  const newPidResult = await s3.query("select pg_backend_pid() as pid");
+  expectTrue("shared pool has a new backend after release",
+             val(newPidResult, 0, "pid") !== initialPid);
+  clear(newPidResult);
+  const q4 = await s3.query("select 14 as n");
+  expectString("re-created shared pool queries", val(q4, 0, "n"), "14");
+  clear(q4);
+  await s3.close();
+
+  // With no shared pool alive, the raw form works on its own key space.
+  const rawShared = await createClient(clientConninfo(), sharedOptions(2));
+  const q5 = await rawShared.query("select 15 as n");
+  expectString("raw shared client queries after structured pool ended",
+               val(q5, 0, "n"), "15");
+  clear(q5);
+  await rawShared.close();
+
+  return undefined;
+}

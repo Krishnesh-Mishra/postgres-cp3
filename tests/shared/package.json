@@ -1,0 +1,6 @@
+{
+  "name": "postgres-shared-tests",
+  "version": "0.3.0",
+  "type": "application",
+  "main": "main.cp3"
+}

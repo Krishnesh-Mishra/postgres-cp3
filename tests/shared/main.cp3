@@ -1,0 +1,367 @@
+// main.cp3 - multi-worker shared-pool harness for createClient(shared:true).
+//
+// Spawns 4 inline Workers. Each worker runs createClientWithOptions with
+// shared:true and the same env-derived conninfo. Asserts:
+//
+//   1. all four acquire successfully and concurrent queries agree;
+//   2. there is ONE underlying pool: while all four workers hold TWO
+//      concurrent pg_sleep queries each (8 in flight), pg_stat_activity
+//      shows exactly poolSize pool backends (+1 for the observer);
+//   3. a shared create for a different conninfo while the pool is alive
+//      is a clear error (attempted from a worker that holds a client);
+//   4. closing one worker's client leaves the others unaffected;
+//   5. the last close ends the pool (backends drop to the observer alone)
+//      and a fresh shared createClient re-creates it;
+//   6. a dead-server shared createClient rejects, and retrying with the
+//      live conninfo succeeds.
+//
+// Workers are INLINE form on purpose: on cp3 0.4.0 a file-form worker
+// entry cannot resolve imported class members (CP3204 "invalid assignment
+// target" / CP3302 "cannot find type name"), while an inline worker
+// synthesized from this module can construct options and call the
+// wrapper. Per-worker client state lives in an arrow-local WorkerState
+// holder - module globals are NOT isolated per inline worker (probed:
+// a second inline worker observes the first worker's module state).
+//
+// Server/config: same CP3_PG_* environment as the main suite (see
+// ../src/support/env.cp3). Run via run-shared.ps1 (own throwaway Docker
+// PostgreSQL on 55432 by default; other containers are never touched).
+//
+// Requires a cp3 build with the SharedResource runtime (std/concurrency);
+// on cp3 0.4.0 this harness fails to compile with CP3601 ("cannot find
+// module 'std/concurrency'") - see ../../src/createclient.cp3 header.
+
+import console from "std/console";
+import process from "std/process";
+import { env } from "std/env";
+
+import {
+  createClientWithOptions,
+  PostgresConnectionOptions,
+  CreateClientOptions,
+  PostgresClient,
+} from "../../src/createclient.cp3";
+import { connect, close, query } from "../../src/client.cp3";
+import { clear, valueByName } from "../../src/result.cp3";
+import { clientConninfo, host, port, database, user, password } from "../src/support/env.cp3";
+import {
+  section, passCount, failureCount, fail,
+  expectString, expectNumber, expectContains, expectStartsWith,
+} from "../src/support/harness.cp3";
+
+const POOL_SIZE: i32 = 4;
+
+// Per-worker state. Concrete client + presence flag: cp3 does not
+// reliably narrow an optional class handle into a concrete use, so the
+// held client is never stored as PostgresClient | undefined. The
+// sentinel (poolId 0, non-shared) is never used: every use is guarded by
+// hasClient, and acquiring replaces it before setting the flag.
+class WorkerState {
+  heldClient: PostgresClient = new PostgresClient(
+    0, false, async (): Promise<undefined> => undefined);
+  hasClient: bool = false;
+}
+
+function envString(name: string, fallback: string): string {
+  return env.get(name, { default: fallback });
+}
+
+function sliceFrom(text: string, start: i32): string {
+  const s = text.slice(parseTo<f64>(start));
+  return s ?? "";
+}
+
+// Worker command protocol (one string reply per command):
+//   acquire:<poolSize> -> "acquired"        query:<n> -> "value:<n>"
+//   sleep (2 concurrent pg_sleep) -> "slept"
+//   badkey -> "badkey:error:<message>" (expected) / "badkey:created"
+//   release -> "released"                   failures -> "error:<message>"
+async function handleWorkerCommand(thread: Thread<string, string>,
+                                   cmd: string,
+                                   state: WorkerState): Promise<undefined> {
+  try {
+    if (cmd.startsWith("acquire:")) {
+      if (state.hasClient) {
+        await state.heldClient.close();
+        state.hasClient = false;
+      }
+      const options = new CreateClientOptions();
+      options.shared = true;
+      options.poolSize = parseTo<i32>(sliceFrom(cmd, 8));
+      const connection = new PostgresConnectionOptions();
+      connection.host = envString("CP3_PG_HOST", "127.0.0.1");
+      connection.port = env.get("CP3_PG_PORT", { default: 55432 });
+      connection.database = envString("CP3_PG_DB", "cp3_test");
+      connection.user = envString("CP3_PG_USER", "postgres");
+      connection.password = envString("CP3_PG_PASSWORD", "");
+      state.heldClient = await createClientWithOptions(connection, options);
+      state.hasClient = true;
+      thread.postMessage("acquired");
+      return undefined;
+    }
+
+    if (cmd.startsWith("query:")) {
+      if (!state.hasClient) {
+        thread.postMessage("error:not acquired");
+        return undefined;
+      }
+      const res = await state.heldClient.query(
+        "select " + sliceFrom(cmd, 6) + " as n");
+      const text = valueByName(res, 0, "n");
+      clear(res);
+      thread.postMessage("value:" + text);
+      return undefined;
+    }
+
+    if (cmd === "sleep") {
+      if (!state.hasClient) {
+        thread.postMessage("error:not acquired");
+        return undefined;
+      }
+      const first = state.heldClient.query("select pg_sleep(1.0) as x");
+      const second = state.heldClient.query("select pg_sleep(1.0) as x");
+      const firstResult = await first;
+      clear(firstResult);
+      const secondResult = await second;
+      clear(secondResult);
+      thread.postMessage("slept");
+      return undefined;
+    }
+
+    if (cmd === "badkey") {
+      const options = new CreateClientOptions();
+      options.shared = true;
+      options.poolSize = 2;
+      const badConnection = new PostgresConnectionOptions();
+      badConnection.host = envString("CP3_PG_HOST", "127.0.0.1");
+      badConnection.port = env.get("CP3_PG_PORT", { default: 55432 });
+      badConnection.database = envString("CP3_PG_DB", "cp3_test") + "_other";
+      badConnection.user = envString("CP3_PG_USER", "postgres");
+      badConnection.password = envString("CP3_PG_PASSWORD", "");
+      try {
+        const bad = await createClientWithOptions(badConnection, options);
+        await bad.close();
+        thread.postMessage("badkey:created");
+      } catch (err) {
+        thread.postMessage("badkey:error:" + err.message);
+      }
+      return undefined;
+    }
+
+    if (cmd === "release") {
+      if (state.hasClient) {
+        await state.heldClient.close();
+        state.hasClient = false;
+      }
+      thread.postMessage("released");
+      return undefined;
+    }
+
+    thread.postMessage("error:unknown command");
+    return undefined;
+  } catch (err) {
+    thread.postMessage("error:" + err.message);
+    return undefined;
+  }
+}
+
+async function backendCount(observer: i64): Promise<i32> {
+  const res = await query(
+    observer,
+    "select count(*)::int as n from pg_stat_activity where datname = '" +
+      database() + "'");
+  const text = valueByName(res, 0, "n");
+  clear(res);
+  try {
+    return parseTo<i32>(text);
+  } catch (err) {
+    return -1;
+  }
+}
+
+// Poll pg_stat_activity until the backend count matches or attempts run
+// out; returns the last observed count.
+async function waitForBackends(observer: i64, expected: i32,
+                               attempts: i32): Promise<i32> {
+  let observed = -1;
+  for (let i: i32 = 0; i < attempts; i = i + 1) {
+    observed = await backendCount(observer);
+    if (observed === expected) {
+      return observed;
+    }
+    await sleep(100);
+  }
+  return observed;
+}
+
+function structuredOptions(portOverride: i32): PostgresConnectionOptions {
+  const options = new PostgresConnectionOptions();
+  options.host = host();
+  options.port = portOverride;
+  options.database = database();
+  options.user = user();
+  options.password = password();
+  return options;
+}
+
+async function main(): Promise<undefined> {
+  section("createClient shared:true across 4 workers");
+  console.log("server: " + host() + ":" + port().toString() +
+              " db=" + database() + " user=" + user() +
+              " poolSize=" + POOL_SIZE.toString());
+
+  // Worker handles are owning and cannot be stored in containers; four
+  // explicit locals (one per worker) keep them alive in this frame.
+  const w0 = new Worker((thread: Thread<string, string>) => {
+    const state = new WorkerState();
+    thread.on("message", (data) => {
+      handleWorkerCommand(thread, data, state);
+    });
+  });
+  const w1 = new Worker((thread: Thread<string, string>) => {
+    const state = new WorkerState();
+    thread.on("message", (data) => {
+      handleWorkerCommand(thread, data, state);
+    });
+  });
+  const w2 = new Worker((thread: Thread<string, string>) => {
+    const state = new WorkerState();
+    thread.on("message", (data) => {
+      handleWorkerCommand(thread, data, state);
+    });
+  });
+  const w3 = new Worker((thread: Thread<string, string>) => {
+    const state = new WorkerState();
+    thread.on("message", (data) => {
+      handleWorkerCommand(thread, data, state);
+    });
+  });
+
+  let observer: i64 = 0;
+  let crashed = "";
+  try {
+    observer = await connect(clientConninfo());
+    if (observer === 0) {
+      throw new Error("could not connect the observer connection");
+    }
+
+    // 1. All four workers acquire the shared pool (first factory wins).
+    const acquire = "acquire:" + POOL_SIZE.toString();
+    const a0 = w0.request(acquire);
+    const a1 = w1.request(acquire);
+    const a2 = w2.request(acquire);
+    const a3 = w3.request(acquire);
+    expectString("worker 0 acquired", await a0, "acquired");
+    expectString("worker 1 acquired", await a1, "acquired");
+    expectString("worker 2 acquired", await a2, "acquired");
+    expectString("worker 3 acquired", await a3, "acquired");
+
+    // Concurrent queries on the shared pool all match.
+    const q0 = w0.request("query:101");
+    const q1 = w1.request("query:102");
+    const q2 = w2.request("query:103");
+    const q3 = w3.request("query:104");
+    expectString("worker 0 concurrent query", await q0, "value:101");
+    expectString("worker 1 concurrent query", await q1, "value:102");
+    expectString("worker 2 concurrent query", await q2, "value:103");
+    expectString("worker 3 concurrent query", await q3, "value:104");
+
+    // 2. One pool: each worker holds TWO concurrent pg_sleep queries
+    //    (8 in flight). A single shared pool caps this at POOL_SIZE
+    //    backends; per-worker pools would show 8. The server must show
+    //    exactly POOL_SIZE pool backends plus the observer.
+    const s0 = w0.request("sleep");
+    const s1 = w1.request("sleep");
+    const s2 = w2.request("sleep");
+    const s3 = w3.request("sleep");
+    const duringSleep = await waitForBackends(observer, POOL_SIZE + 1, 50);
+    expectNumber("one shared pool: backends == poolSize + observer",
+                 duringSleep, POOL_SIZE + 1);
+    expectString("worker 0 sleep queries", await s0, "slept");
+    expectString("worker 1 sleep queries", await s1, "slept");
+    expectString("worker 2 sleep queries", await s2, "slept");
+    expectString("worker 3 sleep queries", await s3, "slept");
+
+    // 3. Different conninfo while the shared pool is alive -> clear error.
+    const badkey = await w1.request("badkey");
+    expectStartsWith("different-conninfo shared create is rejected",
+                     badkey, "badkey:error:");
+    expectContains("different-conninfo error is explicit", badkey,
+                   "different conninfo");
+
+    // 4. One close leaves the others unaffected.
+    expectString("worker 0 released", await w0.request("release"),
+                 "released");
+    expectString("worker 2 unaffected by worker 0 close",
+                 await w2.request("query:202"), "value:202");
+
+    expectString("worker 1 released", await w1.request("release"),
+                 "released");
+    expectString("worker 2 released", await w2.request("release"),
+                 "released");
+    expectString("worker 3 released", await w3.request("release"),
+                 "released");
+
+    // 5. Last close ended the pool: only the observer backend remains,
+    //    and a fresh shared create re-creates the pool.
+    const afterRelease = await waitForBackends(observer, 1, 50);
+    expectNumber("pool ended at last close (observer only)", afterRelease, 1);
+    expectString("worker 0 re-acquired after pool end",
+                 await w0.request(acquire), "acquired");
+    expectString("re-created pool queries",
+                 await w0.request("query:303"), "value:303");
+    expectString("worker 0 released again", await w0.request("release"),
+                 "released");
+
+    // 6. Dead server: shared create rejects; retry with the live
+    //    conninfo succeeds (the failed factory was not cached). Run from
+    //    the supervisor thread so the attempt shares one module instance.
+    const deadOptions = new CreateClientOptions();
+    deadOptions.shared = true;
+    deadOptions.poolSize = 2;
+    let deadMessage = "";
+    try {
+      await createClientWithOptions(structuredOptions(port() + 111),
+                                    deadOptions);
+    } catch (err) {
+      deadMessage = err.message;
+    }
+    expectContains("dead-server shared createClient rejects", deadMessage,
+                   "could not connect");
+
+    const live = await createClientWithOptions(structuredOptions(port()),
+                                               deadOptions);
+    const liveResult = await live.query("select 404 as n");
+    expectString("retry after dead-server failure succeeds",
+                 valueByName(liveResult, 0, "n"), "404");
+    clear(liveResult);
+    await live.close();
+  } catch (err) {
+    crashed = err.message;
+  }
+
+  if (crashed.length > 0) {
+    fail("shared harness completed", crashed);
+  }
+  if (observer !== 0) {
+    close(observer);
+  }
+  w0.terminate();
+  w1.terminate();
+  w2.terminate();
+  w3.terminate();
+
+  console.log("");
+  console.log("passed: " + passCount().toString());
+  console.log("failed: " + failureCount().toString());
+  if (failureCount() === 0) {
+    console.log("RESULT: PASS");
+    process.exit(0);
+  } else {
+    console.log("RESULT: FAIL");
+    process.exit(1);
+  }
+  return undefined;
+}
+
+main();

@@ -18,6 +18,12 @@
 //   postgres.clear(res);
 //   await postgres.poolEnd(pool);
 //
+// Client wrapper (createclient.cp3):
+//   const client = await postgres.createClientWithOptions(connection, opts);
+//   const res = await client.query("select 1 as one");
+//   postgres.clear(res);
+//   await client.close();
+//
 // This module re-exports the full public surface of the package.
 
 import native "postgres" as pg;
@@ -107,6 +113,24 @@ import {
   RESULT_PIPELINE_ABORTED,
 } from "./types.cp3";
 
+// createClient wrapper. The factories are DEFINED in this barrel module
+// (delegating to createclient.cp3) rather than re-exported: on cp3 0.4.0 a
+// barrel-re-exported async factory returning an imported class type
+// mis-codegens in consumers, while a factory defined in the barrel
+// compiles and runs. The classes are re-exported by name only - class
+// types cannot be values in the default-export object (CP3304).
+import {
+  createClient as createClientImpl,
+  createClientWithOptions as createClientWithOptionsImpl,
+  PostgresClient,
+  PostgresConnectionOptions,
+  CreateClientOptions,
+  SharedPoolResource,
+  buildConninfoString,
+  canonicalPoolKey,
+  canonicalPoolKeyForConninfo,
+} from "./createclient.cp3";
+
 export {
   connect,
   connectTo,
@@ -170,6 +194,13 @@ export {
   poolExecute,
   poolExecuteParams,
   poolEnd,
+  PostgresClient,
+  PostgresConnectionOptions,
+  CreateClientOptions,
+  SharedPoolResource,
+  buildConninfoString,
+  canonicalPoolKey,
+  canonicalPoolKeyForConninfo,
   CONNECTION_OK,
   CONNECTION_BAD,
   RESULT_EMPTY_QUERY,
@@ -179,6 +210,27 @@ export {
   RESULT_PIPELINE_SYNC,
   RESULT_PIPELINE_ABORTED,
 };
+
+// Create a pooled PostgresClient from a raw libpq conninfo string.
+// Options: new CreateClientOptions() with shared/poolSize/timeout set.
+// See createclient.cp3 for shared-pool semantics and key composition.
+export async function createClient(conninfoString: string,
+                                   options?: CreateClientOptions):
+    Promise<PostgresClient> {
+  const opts: CreateClientOptions = options ?? new CreateClientOptions();
+  return await createClientImpl(conninfoString, opts);
+}
+
+// Create a pooled PostgresClient from structured connection fields
+// (new PostgresConnectionOptions()). This is the primary sharing path:
+// the canonical key folds port 0 -> 5432 and uses conninfo()'s
+// quoting/order. See createclient.cp3 for details.
+export async function createClientWithOptions(
+    connectionOptions: PostgresConnectionOptions,
+    options?: CreateClientOptions): Promise<PostgresClient> {
+  const opts: CreateClientOptions = options ?? new CreateClientOptions();
+  return await createClientWithOptionsImpl(connectionOptions, opts);
+}
 
 // libpq's compiled-in version, e.g. 170006 for 17.6.
 export function libVersion(): i32 {
@@ -248,6 +300,11 @@ export default {
   poolExecute,
   poolExecuteParams,
   poolEnd,
+  createClient,
+  createClientWithOptions,
+  buildConninfoString,
+  canonicalPoolKey,
+  canonicalPoolKeyForConninfo,
   libVersion,
   CONNECTION_OK,
   CONNECTION_BAD,

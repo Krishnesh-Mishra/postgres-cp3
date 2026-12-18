@@ -37,6 +37,7 @@ import { run as unicodeStage } from "./stages/unicode.cp3";
 import { run as escapesStage } from "./stages/escapes.cp3";
 import { run as handlesStage } from "./stages/handles.cp3";
 import { run as poolStage } from "./stages/pool.cp3";
+import { run as sharedStage } from "./stages/sharedclient.cp3";
 import { run as cancelStage } from "./stages/cancel.cp3";
 
 export function printSummary(): undefined {
@@ -91,6 +92,7 @@ async function main(): Promise<undefined> {
   await runStage("escaping", escapesStage);
   await runStage("defensive handle behavior", handlesStage);
   await runStage("connection pool", poolStage);
+  await runStage("createClient wrapper", sharedStage);
   await runStage("cancellation", cancelStage);
 
   printSummary();
