@@ -28,8 +28,8 @@
 // Ownership: close() releases this facade exactly once (later close() calls
 // are no-ops). Shared clients only drop their SharedResource reference;
 // non-shared clients end "their" pool with poolEnd() - which, because
-// poolCreate() is a process-global singleton today (always returns 1), ends
-// the one underlying pool for every non-shared wrapper in the process.
+// poolCreate() owns a singleton for each module instance (always returns 1),
+// ends the underlying pool for every non-shared wrapper on that worker.
 // Any query/execute on a released client throws a clear Error instead of
 // touching the pool. Result handles returned by query methods follow the
 // existing ownership rules: release them with clear().
@@ -56,7 +56,8 @@
 //     them differently.
 //   * Raw string (fallback): "postgres:raw:" + the exact conninfo string.
 //     Ordering/spacing/quoting variants of the same target are DIFFERENT
-//     keys (documented duplication) - prefer the structured form to share.
+//     keys and are rejected while a differently keyed shared pool is alive.
+//     Prefer the structured form to share.
 //   Keys embed the password (auth identity). Never log keys or conninfos;
 //   error messages in this file deliberately exclude them.
 //

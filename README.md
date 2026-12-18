@@ -197,8 +197,8 @@ Constants: `CONNECTION_OK`, `CONNECTION_BAD`, `RESULT_EMPTY_QUERY`,
 
 ### Connection pool
 
-A single pool per process. `poolCreate`
-always returns `1`.
+A single legacy pool per module instance. In a CP3 worker program each
+worker has its own module state and legacy pool. `poolCreate` always returns `1`.
 
 | Function | Description |
 |---|---|
@@ -301,8 +301,9 @@ Sharing (`shared: true`, v1 semantics — one shared pool per process):
   environment-dependent defaults, so pass fields explicitly when
   sharing between callers that might omit them. The raw string form
   keys as `postgres:raw:` + the exact string: ordering/spacing variants
-  of the same target are different keys (documented duplication —
-  prefer the structured form for sharing). Keys embed the password
+  of the same target are different keys and are rejected while a differently
+  keyed shared pool is alive (prefer the structured form for sharing).
+  Keys embed the password
   (auth identity): never log conninfos or keys; wrapper errors exclude
   them. `canonicalPoolKey()` / `canonicalPoolKeyForConninfo()` /
   `buildConninfoString()` are exported for tests and diagnostics.
